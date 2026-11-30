@@ -41,6 +41,12 @@ const Fmt = (() => {
     return n === null ? '--' : '¥' + fmt2.format(n);
   }
 
+  /* Like cny but always at least two fraction digits (overview amounts). */
+  function cny2(value) {
+    const t = pad2(value);
+    return t === null ? '--' : '¥' + t;
+  }
+
   /* Compact CNY amount for chart annotations: 亿 / 万 units keep labels short. */
   function cnyCompact(value) {
     const n = num(value);
@@ -56,6 +62,23 @@ const Fmt = (() => {
 
   function trimZeros(s) {
     return s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  }
+
+  /* Pads a decimal value to at least two fraction digits, keeping any extra
+   * precision untouched (no rounding); mirrors the app's amount display. */
+  function pad2(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const parts = decParts(String(value));
+    if (parts === null) {
+      const n = num(value);
+      return n === null ? null : fmt2.format(n);
+    }
+    // Trailing zeros carry no information; pad what remains back to two
+    // digits, and keep longer residues untouched.
+    const frac = parts.frac.replace(/0+$/, '').padEnd(2, '0');
+    const body = parts.int.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + frac;
+    const isZero = /^0*$/.test(parts.int) && /^0*$/.test(parts.frac);
+    return (parts.neg && !isZero ? '-' : '') + body;
   }
 
   /* ---- Exact decimal arithmetic on decimal strings (BigInt based) ---- */
@@ -175,6 +198,20 @@ const Fmt = (() => {
     return prefix + fmt2.format(n);
   }
 
+  /* Like native but always at least two fraction digits. */
+  function native2(value, currency) {
+    const t = pad2(value);
+    if (t === null) return '--';
+    const prefix = currency === 'USD' ? '$' : currency === 'HKD' ? 'HK$' : '¥';
+    return prefix + t;
+  }
+
+  /* Quantities with at least two fraction digits. */
+  function quantity2(value) {
+    const t = pad2(value);
+    return t === null ? '--' : t;
+  }
+
   function bytes(value) {
     const n = num(value);
     if (n === null) return '--';
@@ -239,8 +276,8 @@ const Fmt = (() => {
   }
 
   return {
-    num, cny, cnyCompact, plain, percent, pctPoints, quantity,
-    native, signedNative, mul, add, sum, money, bytes, datePart, timePart, timestamp,
-    nowLocal, datetimeLocal, dateLabel,
+    num, cny, cny2, cnyCompact, plain, percent, pctPoints, quantity, quantity2,
+    native, native2, signedNative, mul, add, sum, money, bytes, datePart, timePart,
+    timestamp, nowLocal, datetimeLocal, dateLabel,
   };
 })();

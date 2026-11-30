@@ -131,7 +131,7 @@ private enum class ChartType(
     val needsHistory: Boolean,
     val usesRange: Boolean,
 ) {
-    ASSETS("总资产", Icons.AutoMirrored.Outlined.ShowChart, needsHistory = true, usesRange = true),
+    ASSETS("资产走势", Icons.AutoMirrored.Outlined.ShowChart, needsHistory = true, usesRange = true),
     CATEGORY_PNL("类别盈亏", Icons.Outlined.PieChart, needsHistory = true, usesRange = true),
     FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
     REBALANCE("调仓统计", Icons.Outlined.SwapVert, needsHistory = false, usesRange = true),
@@ -183,8 +183,9 @@ private val dateRangeSaver = listSaver<DateRange, Long>(
 private val chartTypeSaver = Saver<ChartType, String>(
     save = { it.name },
     restore = { name ->
-        ChartType.entries.firstOrNull { it.name == name }
-            ?: if (name == "CATEGORY_ASSETS") ChartType.ASSETS else ChartType.CATEGORY_PNL
+        // Unrecognized names (including the legacy CATEGORY_ASSETS tab) fall
+        // back to the default chart.
+        ChartType.entries.firstOrNull { it.name == name } ?: ChartType.ASSETS
     },
 )
 
@@ -209,7 +210,7 @@ fun ChartsScreen(
     }
 
     var chart by rememberSaveable(stateSaver = chartTypeSaver) {
-        mutableStateOf(ChartType.CATEGORY_PNL)
+        mutableStateOf(ChartType.ASSETS)
     }
     var range by rememberSaveable(stateSaver = dateRangeSaver) {
         mutableStateOf(chart.defaultRange(today))
@@ -322,7 +323,6 @@ fun ChartsScreen(
                     quotes = quotes,
                     positions = positions,
                     categoryId = selectedCategory?.id,
-                    categoryName = selectedCategory?.name,
                     onRetry = { onLoadHistory(range.from, range.to) },
                 )
 
@@ -658,24 +658,34 @@ private fun LazyListScope.assetsContent(
     quotes: QuoteSnapshot,
     positions: Map<PositionKey, BigDecimal>,
     categoryId: String?,
-    categoryName: String?,
     onRetry: () -> Unit,
 ) {
     val ready = (historyState as? HistoryUiState.Ready)
         ?.takeIf { it.result.from == range.from && it.result.to == range.to }
 
+    // The live amount of this scope heads the page; it never depends on the
+    // selected range.
+    val currentCategory = categoryId?.let { id ->
+        snapshot.categories.firstOrNull { it.category.id == id }
+    }
+    item {
+        BigValueHeader(
+            label = if (categoryId == null) "当前总资产" else currentCategory?.category?.name ?: "当前金额",
+            value = formatCny(
+                if (categoryId == null) snapshot.totalValueCny else currentCategory?.valueCny,
+            ),
+            color = FolioInk,
+        )
+    }
+
     when {
         ready != null -> {
-            val pnlRows: List<CategoryPnl>
             val curve: List<DailyPortfolioValue>
             val adjusted: List<DailyPortfolioValue>
             if (categoryId == null) {
-                pnlRows = ready.result.categoryPnl
                 curve = ready.result.curve
                 adjusted = ready.result.adjustedCurve
             } else {
-                val pnl = ready.result.categoryPnl.firstOrNull { it.categoryId == categoryId }
-                    ?: CategoryPnl(categoryId, categoryName ?: categoryId, null, true)
                 fun categoryStream(points: List<DailyPortfolioValue>) = points.map { point ->
                     DailyPortfolioValue(
                         date = point.date,
@@ -684,7 +694,6 @@ private fun LazyListScope.assetsContent(
                         incomplete = point.categoryValues[categoryId] == null && point.incomplete,
                     )
                 }
-                pnlRows = listOf(pnl)
                 curve = categoryStream(ready.result.curve)
                 adjusted = categoryStream(ready.result.adjustedCurve)
             }
@@ -693,7 +702,6 @@ private fun LazyListScope.assetsContent(
                     curve = curve,
                     flows = ready.result.dailyFlows,
                     categoryId = categoryId,
-                    categoryPnl = pnlRows,
                 )
             }
             item {
@@ -710,7 +718,6 @@ private fun LazyListScope.assetsContent(
         historyState is HistoryUiState.Loading -> item { LoadingBlock(historyState.message) }
         else -> item { LoadingBlock() }
     }
-    item { CategoryTable(snapshot, onlyCategoryId = categoryId) }
     if (categoryId != null) {
         item {
             CategoryHoldingsBlock(
@@ -1804,17 +1811,10 @@ private fun HistorySummary(
     curve: List<DailyPortfolioValue>,
     flows: List<DailyFlow>,
     categoryId: String?,
-    categoryPnl: List<CategoryPnl>,
 ) {
     val start = curve.firstOrNull { it.totalCny != null }?.totalCny
     val end = curve.lastOrNull { it.totalCny != null }?.totalCny
     val change = if (start != null && end != null) end.subtract(start) else null
-    val incomplete = categoryPnl.any { it.incomplete || it.pnlCny == null }
-    val pnl = if (!incomplete) {
-        categoryPnl.fold(BigDecimal.ZERO) { acc, item -> acc.add(item.pnlCny ?: BigDecimal.ZERO) }
-    } else {
-        null
-    }
 
     // Non-market flows inside the range: external money for the whole
     // portfolio, external plus cross-category movement for one category.
@@ -1854,7 +1854,6 @@ private fun HistorySummary(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BigPnlHeader(label = "区间盈亏", pnl = pnl, incomplete = incomplete)
         WhiteBlock {
             Spacer(modifier = Modifier.height(4.dp))
             SummaryLine("期初", formatCny(start))
@@ -2719,58 +2718,6 @@ private fun InstitutionHoldingRow(holding: InstitutionHolding) {
                     style = MaterialTheme.typography.labelLarge,
                     color = FolioInk,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CategoryTable(snapshot: PortfolioSnapshot, onlyCategoryId: String? = null) {
-    val categories = remember(snapshot.categories, onlyCategoryId) {
-        if (onlyCategoryId == null) {
-            snapshot.categories
-        } else {
-            snapshot.categories.filter { it.category.id == onlyCategoryId }
-        }
-    }
-    WhiteBlock {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            SectionTitle("当前类别金额")
-            categories.forEach { category ->
-                val color = runCatching {
-                    Color(android.graphics.Color.parseColor(category.category.color))
-                }.getOrElse { FolioGold }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(color),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = category.category.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = FolioInk,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = formatCny(category.valueCny),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = FolioInk,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = formatPercent(category.share),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FolioMuted,
-                    )
-                }
             }
         }
     }

@@ -1,7 +1,5 @@
 /* 概览：总资产、资产配置、分类卡片（范围条/阈值/偏离/持仓）。 */
 const OverviewView = {
-  /** Expanded state per category id, kept across re-renders. */
-  expanded: {},
 
   render(root, state) {
     const overview = state.overview;
@@ -12,8 +10,8 @@ const OverviewView = {
     const self = this;
     page.appendChild(allocationCard(overview.categories, {
       onRowClick: function (categoryId) { self.focusCategory(categoryId); },
+      paddedAmounts: true,
     }));
-    page.appendChild(this.categoryToolbar(overview));
     overview.categories.forEach(function (category) {
       page.appendChild(this.categoryCard(overview, category));
     }, this);
@@ -41,16 +39,16 @@ const OverviewView = {
   summaryCard(overview) {
     const card = el('div', 'card summary-card');
     card.appendChild(el('div', 'summary-label', '总资产'));
-    card.appendChild(el('div', 'summary-total', Fmt.cny(overview.totalValueCny)));
+    card.appendChild(el('div', 'summary-total', Fmt.cny2(overview.totalValueCny)));
     card.appendChild(el('div', 'summary-divider'));
     const metrics = el('div', 'summary-metrics');
     metrics.appendChild(this.summaryMetric(
-      '红利', Fmt.cny(overview.dividendValueCny), Fmt.percent(overview.dividendShare)));
+      '红利', Fmt.cny2(overview.dividendValueCny), Fmt.percent(overview.dividendShare)));
     metrics.appendChild(this.summaryMetric(
-      '组合', Fmt.cny(overview.portfolioValueCny), Fmt.percent(overview.portfolioShare)));
+      '组合', Fmt.cny2(overview.portfolioValueCny), Fmt.percent(overview.portfolioShare)));
     if (overview.satelliteValueCny) {
       metrics.appendChild(this.summaryMetric(
-        '卫星', Fmt.cny(overview.satelliteValueCny), Fmt.percent(overview.satelliteShare)));
+        '卫星', Fmt.cny2(overview.satelliteValueCny), Fmt.percent(overview.satelliteShare)));
     }
     card.appendChild(metrics);
     return card;
@@ -64,32 +62,11 @@ const OverviewView = {
     return metric;
   },
 
-  /** Expands the target category card and scrolls it into view. */
+  /** Scrolls the target category card into view. */
   focusCategory(categoryId) {
     const card = document.getElementById('cat-' + categoryId);
     if (!card) return;
-    this.expanded[categoryId] = true;
-    card.classList.add('expanded');
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  },
-
-  categoryToolbar(overview) {
-    const bar = el('div', 'cat-toolbar');
-    const button = el('button', 'btn ghost', '全部展开/折叠');
-    const self = this;
-    button.addEventListener('click', function () {
-      const anyCollapsed = overview.categories.some(function (category) {
-        return !self.expanded[category.id];
-      });
-      overview.categories.forEach(function (category) {
-        self.expanded[category.id] = anyCollapsed;
-      });
-      document.querySelectorAll('#app .cat-card').forEach(function (card) {
-        card.classList.toggle('expanded', anyCollapsed);
-      });
-    });
-    bar.appendChild(button);
-    return bar;
   },
 
   categoryCard(overview, category) {
@@ -97,7 +74,7 @@ const OverviewView = {
     const positions = overview.positions.filter(function (position) {
       return position.categoryId === category.id;
     });
-    const card = el('div', 'cat-card' + (this.expanded[category.id] ? ' expanded' : ''));
+    const card = el('div', 'cat-card');
     card.id = 'cat-' + category.id;
 
     const head = el('div', 'cat-head');
@@ -107,24 +84,18 @@ const OverviewView = {
     line.appendChild(el('span',
       'cat-share' + (satellite ? '' : ' ' + (category.inRange ? 'in' : 'out')),
       Fmt.percent(category.share)));
-    line.appendChild(el('span', 'caret', '▾'));
     head.appendChild(line);
-    const self = this;
-    head.addEventListener('click', function () {
-      self.expanded[category.id] = !self.expanded[category.id];
-      card.classList.toggle('expanded', !!self.expanded[category.id]);
-    });
     card.appendChild(head);
 
     const body = el('div', 'cat-body');
     const values = el('div', 'cat-values');
     const main = el('div');
-    main.appendChild(el('div', 'cat-value', Fmt.cny(category.valueCny)));
+    main.appendChild(el('div', 'cat-value', Fmt.cny2(category.valueCny)));
     if (satellite) {
       main.appendChild(el('div', 'cat-target', '占总资产 ' + Fmt.percent(category.share)));
     } else {
       main.appendChild(el('div', 'cat-target',
-        '目标 ' + Fmt.cny(category.targetValueCny) + ' · ' + Fmt.pctPoints(category.targetPct, 1)));
+        '目标 ' + Fmt.cny2(category.targetValueCny) + ' · ' + Fmt.pctPoints(category.targetPct, 1)));
     }
     values.appendChild(main);
     values.appendChild(el('div', 'cat-range', satellite
@@ -134,7 +105,7 @@ const OverviewView = {
 
     const usd = usdSubtotal(positions);
     if (usd !== null) {
-      body.appendChild(el('div', 'cat-meta', '美元资产 ' + Fmt.native(usd, 'USD')));
+      body.appendChild(el('div', 'cat-meta', '美元资产 ' + Fmt.native2(usd, 'USD')));
     }
     if (category.incomplete) {
       body.appendChild(el('div', 'cat-meta bad', '部分价格缺失，估值不完整'));
@@ -161,7 +132,7 @@ const OverviewView = {
 
     const head = el('thead');
     const headRow = el('tr');
-    ['机构', '代码', '名称', '数量', '单价', '市值 (¥)', '占比'].forEach(function (label, index) {
+    ['机构', '代码', '名称', '数量', '单价', '市值', '占比'].forEach(function (label, index) {
       headRow.appendChild(el('th', index >= 3 ? 'num' : null, label));
     });
     head.appendChild(headRow);
@@ -175,26 +146,24 @@ const OverviewView = {
       row.appendChild(el('td', 'pos-name', position.instrumentName));
 
       if (position.kind === 'cash') {
-        row.appendChild(el('td', 'num', Fmt.native(position.quantity, position.currency)));
+        row.appendChild(el('td', 'num', Fmt.native2(position.quantity, position.currency)));
         row.appendChild(el('td', 'num', '—'));
       } else {
-        row.appendChild(el('td', 'num', Fmt.quantity(position.quantity) + ' ' + position.unit));
+        row.appendChild(el('td', 'num', Fmt.quantity2(position.quantity) + ' ' + position.unit));
         row.appendChild(el('td', 'num',
-          position.price === null ? '--' : Fmt.native(position.price, position.currency)));
+          position.price === null ? '--' : Fmt.native2(position.price, position.currency)));
       }
 
       const valueCell = el('td', 'num');
       if (position.valueCny === null) {
         valueCell.appendChild(el('span', 'pos-missing', '缺价'));
+      } else if (position.kind === 'quoted' && !isCny(position.currency)) {
+        // Foreign assets show their native market value only, like the app.
+        const nativeValue = Fmt.mul(position.quantity, position.price);
+        valueCell.appendChild(el('span', null,
+          nativeValue === null ? '--' : Fmt.native2(nativeValue, position.currency)));
       } else {
-        valueCell.appendChild(el('span', null, Fmt.cny(position.valueCny)));
-        if (position.kind === 'quoted' && !isCny(position.currency)) {
-          const nativeValue = Fmt.mul(position.quantity, position.price);
-          if (nativeValue !== null) {
-            valueCell.appendChild(el('span', 'pos-native',
-              '（' + Fmt.native(nativeValue, position.currency) + '）'));
-          }
-        }
+        valueCell.appendChild(el('span', null, Fmt.cny2(position.valueCny)));
       }
       row.appendChild(valueCell);
 
@@ -219,6 +188,7 @@ const OverviewView = {
  */
 function allocationCard(categories, options) {
   const opts = options || {};
+  const amountText = opts.paddedAmounts ? Fmt.cny2 : Fmt.cny;
   const card = el('div', 'card');
   const title = el('h2', 'card-title', opts.title || '资产配置');
   card.appendChild(title);
@@ -243,9 +213,9 @@ function allocationCard(categories, options) {
     row.appendChild(name);
 
     const amounts = el('div', 'alloc-amounts');
-    amounts.appendChild(el('div', 'current', Fmt.cny(category.valueCny)));
+    amounts.appendChild(el('div', 'current', amountText(category.valueCny)));
     if (!satellite) {
-      amounts.appendChild(el('div', 'target', '目标 ' + Fmt.cny(category.targetValueCny)));
+      amounts.appendChild(el('div', 'target', '目标 ' + amountText(category.targetValueCny)));
     }
     row.appendChild(amounts);
 
@@ -469,9 +439,9 @@ function rangeWindow(share, minShare, maxShare) {
 }
 
 /**
- * One threshold column under the bar: name (expanded only), percent, compact
- * amount, gold threshold unit price, and the distance to the current value
- * (expanded only, colored by whether it keeps the category in range).
+ * One threshold column under the bar: name, percent, compact amount, gold
+ * threshold unit price, and the distance to the current value (colored by
+ * whether it keeps the category in range).
  */
 function axisColumn(name, leftPercent, percentText, amount, goldPrice, diff, goodWhenPositive) {
   const column = el('div', 'axis-col');

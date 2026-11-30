@@ -60,6 +60,8 @@ data class CategoryViewDto(
     val color: String,
     val order: Int,
     val specialRule: String? = null,
+    /** True for the app's built-in cash category; the web sim rebalances through it. */
+    val isCash: Boolean = false,
     val valueCny: String,
     /** Fraction, e.g. "0.32". */
     val share: String,

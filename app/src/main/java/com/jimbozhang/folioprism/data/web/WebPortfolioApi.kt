@@ -9,6 +9,7 @@ import com.jimbozhang.folioprism.domain.calc.EventReplay
 import com.jimbozhang.folioprism.domain.calc.RebalanceStatsCalculator
 import com.jimbozhang.folioprism.domain.calc.SnapshotCalculator
 import com.jimbozhang.folioprism.domain.history.DateRange
+import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -172,6 +173,7 @@ class WebPortfolioApi(
                     color = category.category.color,
                     order = category.category.order,
                     specialRule = category.category.specialRule,
+                    isCash = category.category.id == CategoryIds.CASH,
                     valueCny = category.valueCny.plain(),
                     share = category.share.plain(),
                     targetPct = category.category.targetPct.plain(),

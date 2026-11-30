@@ -21,6 +21,7 @@ const SimulateView = (() => {
         name: category.name,
         color: category.color,
         specialRule: category.specialRule || null,
+        isCash: category.isCash === true,
         targetPct: numOr(category.targetPct, 0),
         minPct: numOr(category.minPct, 0),
         maxPct: numOr(category.maxPct, 0),
@@ -45,7 +46,7 @@ const SimulateView = (() => {
   /** The category that absorbs flows in rebalance mode, if it exists. */
   function cashCategory() {
     if (!sim) return null;
-    return sim.categories.find(function (category) { return category.id === 'cash'; }) || null;
+    return sim.categories.find(function (category) { return category.isCash === true; }) || null;
   }
 
   function render(root, state) {
@@ -87,7 +88,7 @@ const SimulateView = (() => {
     bar.appendChild(rebalance);
     refs.rebalanceToggle = rebalance;
 
-    const resetAll = el('button', 'btn ghost sim-reset-all', '全部还原');
+    const resetAll = el('button', 'btn ghost sim-reset-all', '全部重置');
     resetAll.type = 'button';
     resetAll.title = '所有类别恢复为当前金额';
     resetAll.addEventListener('click', resetAllValues);
@@ -97,22 +98,14 @@ const SimulateView = (() => {
   }
 
   /**
-   * Enters or leaves rebalance mode. Entering snaps cash so the total goes
-   * back to the initial amount (cash cannot go negative, so an existing
-   * overspend parks it at zero).
+   * Enters or leaves rebalance mode. Current amounts are kept as they are;
+   * from then on edits to other categories flow through cash.
    */
   function toggleRebalance() {
     if (!sim) return;
     const cash = cashCategory();
     if (!cash) return;
     sim.rebalance = !sim.rebalance;
-    if (sim.rebalance) {
-      const others = sim.categories.reduce(function (sum, category) {
-        return category.id === cash.id ? sum : sum + sim.values[category.id];
-      }, 0);
-      sim.values[cash.id] =
-        Math.max(0, Math.round((sim.initialTotal - others) * 100) / 100);
-    }
     refresh();
   }
 
@@ -257,7 +250,7 @@ const SimulateView = (() => {
     if (!sim || !refs) return;
     if (refs.hint) {
       refs.hint.textContent = sim.rebalance
-        ? '调仓模式：调整其他类别时现金自动反向增减，总金额保持不变；现金金额只读。'
+        ? '调仓模式：调整其他类别时现金自动反向增减，总金额保持不变；直接调整现金则总额随之变化。'
         : '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
           '模拟只在本页计算，不会保存。';
     }
@@ -290,19 +283,15 @@ const SimulateView = (() => {
 
     // The range bar doubles as the slider: dragging its marker moves the
     // amount live. The window is frozen for the drag so the marker tracks
-    // the pointer exactly. Cash is not draggable in rebalance mode: it is
-    // the balancing bucket and follows the other categories.
-    const scrubEnabled = !(sim.rebalance && isCashCategory(row.id));
+    // the pointer exactly.
     ref.result.appendChild(categoryRangeViz(row, {
       hideAxis: true,
       window: drag && drag.id === row.id ? drag.window : undefined,
-      onScrub: scrubEnabled
-        ? function (share, windowAtStart) {
-          if (windowAtStart) startDrag(row, windowAtStart);
-          scrubTo(row, share);
-        }
-        : undefined,
-      onScrubEnd: scrubEnabled ? endDrag : undefined,
+      onScrub: function (share, windowAtStart) {
+        if (windowAtStart) startDrag(row, windowAtStart);
+        scrubTo(row, share);
+      },
+      onScrubEnd: endDrag,
     }));
 
     const table = el('div', 'sim-thresholds');
@@ -343,7 +332,7 @@ const SimulateView = (() => {
       base: numOr(row.base, 0),
       startValue: value,
       startCash: cash ? numOr(sim.values[cash.id], 0) : 0,
-      rebalance: !!sim.rebalance,
+      rebalance: !!sim.rebalance && !isCashCategory(row.id),
     };
   }
 
@@ -381,14 +370,10 @@ const SimulateView = (() => {
 
   function syncControls(category, ref) {
     const value = sim.values[category.id];
-    const locked = sim.rebalance && isCashCategory(category.id);
     if (document.activeElement !== ref.input) {
       ref.input.value = displayAmount(value);
     }
-    // In rebalance mode cash follows the other categories, so it is not an input.
-    ref.input.readOnly = locked;
-    ref.input.title = locked ? '调仓模式下现金自动平衡' : '';
-    ref.reset.disabled = locked || Math.abs(value - category.initial) < 0.005;
+    ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
     syncDelta(category, ref, value);
   }
 
