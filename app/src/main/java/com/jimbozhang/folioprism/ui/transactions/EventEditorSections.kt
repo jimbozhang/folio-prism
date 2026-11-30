@@ -169,14 +169,20 @@ internal fun TransferSection(
     // than rewriting it with current quotes; arming lets later from-side
     // edits (holding slider, quantity, prices) drive it from there.
     var firstSuggestionPass by remember { mutableStateOf(true) }
+    // Quote and FX refreshes and the price-currency toggles are triggers too:
+    // when a rate arrives after the user filled the sides, the blank receive
+    // quantity should still derive.
     LaunchedEffect(
         form.fromInstitutionId,
         form.fromInstrumentId,
         form.fromQuantity,
         form.fromPrice,
+        form.fromPriceInCny,
         form.toInstitutionId,
         form.toInstrumentId,
         form.toPrice,
+        form.toPriceInCny,
+        quotes,
     ) {
         if (firstSuggestionPass) {
             firstSuggestionPass = false
@@ -256,6 +262,23 @@ internal fun TransferSection(
             null
         },
     )
+    // A blank receive quantity with a valued out leg means a live derivation
+    // is expected; say what is blocking it instead of leaving the field empty.
+    val toQuantityHint = receiveQuantityHint(
+        form = form,
+        fromValue = fromValue,
+        fromInstrument = fromInstrument,
+        toInstrument = toInstrument,
+        quotes = quotes,
+    )
+    if (toQuantityHint != null) {
+        Text(
+            text = toQuantityHint.first,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (toQuantityHint.second) FolioCoral else FolioMuted,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 1.dp),
+        )
+    }
     if (suggestedIn != null &&
         (suggestedIn.fromQuantity.toPlainString() != form.fromQuantity ||
             suggestedIn.toQuantity.toPlainString() != form.toQuantity)
@@ -1185,6 +1208,41 @@ private fun sameCurrency(from: Instrument, to: Instrument): Boolean =
     from.currency.equals(to.currency, ignoreCase = true) ||
         (from.currency.uppercase() in setOf("CNY", "CNH") &&
             to.currency.uppercase() in setOf("CNY", "CNH"))
+
+/**
+ * Explains why the receive quantity stays blank, shown under the receive
+ * field while a live derivation is expected but blocked: a missing receive
+ * price, or a missing FX rate for either leg. The boolean flags a blocking
+ * problem (coral) versus a pending input (muted). Null when there is nothing
+ * useful to say.
+ */
+private fun receiveQuantityHint(
+    form: EventForm,
+    fromValue: BigDecimal?,
+    fromInstrument: Instrument?,
+    toInstrument: Instrument?,
+    quotes: QuoteSnapshot,
+): Pair<String, Boolean>? {
+    if (form.toQuantity.isNotBlank() || fromValue == null) return null
+    if (fromInstrument == null || toInstrument == null) return null
+    val missingFx = listOf(fromInstrument.currency, toInstrument.currency)
+        .map { it.uppercase() }
+        .firstOrNull { currency ->
+            currency !in setOf("CNY", "CNH") &&
+                (quotes.fxRates[currency]?.signum() ?: 0) <= 0
+        }
+    val toPriceValue = form.toPrice.toBigDecimalOrNull()
+    return when {
+        toInstrument.kind == InstrumentKind.QUOTED &&
+            (toPriceValue == null || toPriceValue.signum() <= 0) ->
+            "填写转入单价后自动换算份额" to false
+
+        missingFx != null ->
+            "缺少 $missingFx 汇率，无法自动换算份额" to true
+
+        else -> null
+    }
+}
 
 /**
  * Auto loss in the from-leg currency. Same-currency transfers use native
