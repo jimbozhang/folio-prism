@@ -30,10 +30,25 @@ class FormatTest {
     }
 
     @Test
-    fun nonCashFormattersKeepExactDigits() {
-        assertEquals("¥4,350", formatCny(BigDecimal("4350.00")))
-        assertEquals("¥38.7", formatCny(BigDecimal("38.7")))
-        assertEquals("$150", formatNative(BigDecimal("150"), "USD"))
+    fun cnyAndNativeAmountsPadToTwoDecimals() {
+        assertEquals("¥160,000.00", formatCny(BigDecimal("160000")))
+        assertEquals("¥4,350.00", formatCny(BigDecimal("4350.00")))
+        assertEquals("¥38.70", formatCny(BigDecimal("38.7")))
+        assertEquals("$150.00", formatNative(BigDecimal("150"), "USD"))
+        assertEquals("HK$600.00", formatNative(BigDecimal("600"), "HKD"))
+        assertEquals("--", formatCny(null))
+        assertEquals("--", formatNative(null, "USD"))
+    }
+
+    @Test
+    fun amountsKeepDigitsBeyondTwo() {
+        assertEquals("¥38.751", formatCny(BigDecimal("38.751")))
+        assertEquals("$150.125", formatNative(BigDecimal("150.125"), "USD"))
+    }
+
+    @Test
+    fun quantityKeepsExactDigits() {
         assertEquals("4,000.5", formatQuantity(BigDecimal("4000.5")))
+        assertEquals("10,000", formatQuantity(BigDecimal("10000")))
     }
 }

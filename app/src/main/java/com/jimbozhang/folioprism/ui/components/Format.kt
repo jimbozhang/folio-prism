@@ -28,6 +28,34 @@ private fun exactFormat(scale: Int): NumberFormat =
     }
 
 /**
+ * Cached NumberFormat per padded decimal scale: minimumFractionDigits 2 so
+ * whole amounts render with .00, maximumFractionDigits at least the value's
+ * own scale so nothing is rounded.
+ */
+private val paddedFormats = HashMap<Int, NumberFormat>()
+
+private fun paddedFormat(scale: Int): NumberFormat =
+    synchronized(paddedFormats) {
+        paddedFormats.getOrPut(scale) {
+            NumberFormat.getNumberInstance(Locale.CHINA).apply {
+                minimumFractionDigits = 2
+                maximumFractionDigits = scale
+            }
+        }
+    }
+
+/**
+ * Renders a monetary amount with at least two decimal places, so a
+ * whole-amount market value renders as 160,000.00. Amounts carrying more
+ * than two decimals keep them — no rounding, so small residues stay
+ * traceable.
+ */
+private fun amountText(value: BigDecimal): String {
+    val v = value.stripTrailingZeros()
+    return paddedFormat(v.scale().coerceAtLeast(2)).format(v)
+}
+
+/**
  * Renders a value with exactly the decimal digits it carries — no rounding,
  * no zero padding. Small residues (e.g. -0.001) stay visible so users can
  * trace them back to the transactions that produced them.
@@ -48,9 +76,10 @@ private val cashFormat: NumberFormat = NumberFormat.getNumberInstance(Locale.CHI
 
 private fun cashText(value: BigDecimal): String = cashFormat.format(value)
 
+/** Monetary amount in CNY, always with at least two decimal places. */
 fun formatCny(value: BigDecimal?): String =
     if (value == null) "--"
-    else "¥" + exactText(value)
+    else "¥" + amountText(value)
 
 /** Cash amount in CNY, always with two decimal places. */
 fun formatCashCny(value: BigDecimal?): String =
@@ -88,9 +117,10 @@ fun formatCnyCompact(value: BigDecimal?): String {
     return "$sign¥$body"
 }
 
+/** Monetary amount in a currency, always with at least two decimal places. */
 fun formatNative(value: BigDecimal?, currency: String): String {
     if (value == null) return "--"
-    return currencyPrefix(currency) + exactText(value)
+    return currencyPrefix(currency) + amountText(value)
 }
 
 private fun currencyPrefix(currency: String): String = when (currency.uppercase()) {
