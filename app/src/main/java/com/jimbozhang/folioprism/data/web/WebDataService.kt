@@ -36,7 +36,6 @@ sealed interface WebDataUiState {
 class WebDataService : Service() {
 
     private var server: WebDataServer? = null
-    private var quoteStore: WebQuoteStore? = null
     private var historyStore: WebHistoryStore? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -59,7 +58,9 @@ class WebDataService : Service() {
     private fun startServer() {
         if (server != null) return
         val fetcher = OkHttpFetcher()
-        val quotes = WebQuoteStore(fetcher)
+        // Quotes come from the app's own snapshot; only history prices are
+        // fetched over the network from the web side.
+        val quotes = WebQuoteStore()
         val history = WebHistoryStore(fetcher, StoragePaths.priceCacheFile())
         val repository = (application as FolioPrismApplication).portfolioRepository
         val api = WebPortfolioApi(
@@ -73,7 +74,6 @@ class WebDataService : Service() {
             val candidate = WebDataServer(port, webAssets, api)
             if (runCatching { candidate.start() }.isSuccess) {
                 server = candidate
-                quoteStore = quotes
                 historyStore = history
                 updateState(
                     WebDataUiState.Running(
@@ -85,7 +85,6 @@ class WebDataService : Service() {
             }
             candidate.stop()
         }
-        quotes.clear()
         history.clear()
         updateState(WebDataUiState.Failed("端口 $BASE_PORT 被占用，无法启动服务"))
         stopSelf()
@@ -132,8 +131,6 @@ class WebDataService : Service() {
     private fun stopServer() {
         server?.stop()
         server = null
-        quoteStore?.clear()
-        quoteStore = null
         historyStore?.clear()
         historyStore = null
         updateState(WebDataUiState.Idle)

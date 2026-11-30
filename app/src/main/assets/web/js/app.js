@@ -80,23 +80,6 @@ async function boot() {
     });
   });
 
-  document.getElementById('refresh-quotes').addEventListener('click', async function (event) {
-    const btn = event.currentTarget;
-    btn.disabled = true;
-    btn.textContent = '刷新中…';
-    try {
-      await Api.refreshQuotes();
-      await reload();
-      showToast('行情已刷新');
-      render();
-    } catch (err) {
-      showToast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '刷新行情';
-    }
-  });
-
   // Data file download: the server answers with Content-Disposition
   // attachment, so the browser saves it without leaving this page.
   document.getElementById('download-data').addEventListener('click', function () {

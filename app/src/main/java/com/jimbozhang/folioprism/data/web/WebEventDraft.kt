@@ -133,11 +133,11 @@ object WebEventBuilder {
         }
         val fromPrice = fromEnteredPrice?.let {
             TransferPricing.nativePrice(it, draft.fromPriceInCny, fromInstrument, quotes.fxRates)
-                ?: error("缺少 ${fromInstrument.currency} 当前汇率，请刷新行情")
+                ?: error("缺少 ${fromInstrument.currency} 当前汇率，请在手机端刷新行情后重新加载页面")
         }
         val toPrice = toEnteredPrice?.let {
             TransferPricing.nativePrice(it, draft.toPriceInCny, toInstrument, quotes.fxRates)
-                ?: error("缺少 ${toInstrument.currency} 当前汇率，请刷新行情")
+                ?: error("缺少 ${toInstrument.currency} 当前汇率，请在手机端刷新行情后重新加载页面")
         }
         val values = EventValues.transferValues(
             fromQuantity = fromQuantity,
@@ -422,7 +422,7 @@ object WebEventBuilder {
         when (currency.uppercase()) {
             "CNY", "CNH" -> BigDecimal.ONE
             else -> quotes.fxRates[currency.uppercase()]
-                ?: error("缺少 $currency 当前汇率，请刷新行情")
+                ?: error("缺少 $currency 当前汇率，请在手机端刷新行情后重新加载页面")
         }
 
     private fun quotePrice(quotes: QuoteSnapshot, instrument: Instrument?): BigDecimal? =

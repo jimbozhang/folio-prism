@@ -56,7 +56,7 @@ const SimulateView = (() => {
     const page = el('div', 'page');
     if (state.overview.hasMissingPrices) {
       page.appendChild(el('div', 'banner warn',
-        '部分持仓缺少价格，初始金额可能不完整；可在右上角刷新行情后重试。'));
+        '部分持仓缺少价格，初始金额可能不完整；请在手机端刷新行情后重新加载页面。'));
     }
 
     allocHost = el('div');

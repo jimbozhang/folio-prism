@@ -37,10 +37,6 @@ const Api = {
     return error;
   },
 
-  refreshQuotes() {
-    return this.send('POST', '/api/quotes/refresh');
-  },
-
   uploadData(rawJson) {
     return this.sendRaw('POST', '/api/upload', rawJson);
   },

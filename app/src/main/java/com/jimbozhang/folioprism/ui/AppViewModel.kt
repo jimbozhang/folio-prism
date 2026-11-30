@@ -8,6 +8,7 @@ import com.jimbozhang.folioprism.data.history.HistoricalPriceService
 import com.jimbozhang.folioprism.data.history.PriceCacheRepository
 import com.jimbozhang.folioprism.data.price.OkHttpFetcher
 import com.jimbozhang.folioprism.data.price.QuoteService
+import com.jimbozhang.folioprism.data.price.SharedQuotes
 import com.jimbozhang.folioprism.data.store.PortfolioRepository
 import com.jimbozhang.folioprism.domain.calc.EventReplay
 import com.jimbozhang.folioprism.domain.calc.HistoryCalculator
@@ -318,6 +319,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 logs = listOf("quote service failed: ${t.message}"),
             )
         }
+        // The LAN web workbench serves this snapshot instead of fetching its
+        // own quotes, so it always shows the same prices as the phone.
+        SharedQuotes.publish(snapshot)
         _state.value = if (snapshot.failures.isEmpty()) {
             AppUiState.Ready(data, snapshot)
         } else {

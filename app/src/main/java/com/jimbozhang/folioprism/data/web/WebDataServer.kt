@@ -125,11 +125,6 @@ class WebDataServer(
                 json(api.dividends(dateParam(session, "from"), dateParam(session, "to")))
             }
 
-            "/api/quotes/refresh" -> {
-                if (method != Method.POST) return methodNotAllowed(session)
-                json(api.refreshQuotes())
-            }
-
             "/api/events" -> {
                 if (method != Method.POST) return methodNotAllowed(session)
                 writeResult(api.createEvent(readBody(session)))

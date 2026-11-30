@@ -58,8 +58,6 @@ interface WebApi {
 
     suspend fun dividends(from: LocalDate, to: LocalDate): DividendsDto
 
-    suspend fun refreshQuotes(): QuoteStatusDto
-
     suspend fun createEvent(body: String): WriteResult
 
     suspend fun updateEvent(id: String, body: String): WriteResult
@@ -70,8 +68,6 @@ interface WebApi {
 /** Quote access from the API's point of view; faked in tests. */
 interface QuoteSource {
     suspend fun ensure(data: PortfolioData): QuoteSnapshot
-
-    suspend fun refresh(data: PortfolioData): QuoteSnapshot
 
     fun fetchedAt(): String?
 }

@@ -467,11 +467,6 @@ class WebPortfolioApi(
         )
     }
 
-    override suspend fun refreshQuotes(): QuoteStatusDto {
-        val data = currentData()
-        return quoteStatus(quotes.refresh(data))
-    }
-
     override suspend fun createEvent(body: String): WriteResult = writeEvent(null, body)
 
     override suspend fun updateEvent(id: String, body: String): WriteResult {

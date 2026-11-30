@@ -23,7 +23,7 @@ const OverviewView = {
   banners(page, overview) {
     if (overview.hasMissingPrices) {
       page.appendChild(el('div', 'banner warn',
-        '部分持仓缺少价格，金额与占比可能不完整。可在右上角刷新行情后重试。'));
+        '部分持仓缺少价格，金额与占比可能不完整；请在手机端刷新行情后重新加载页面。'));
     }
     if (overview.quote && overview.quote.failures.length > 0) {
       const banner = el('div', 'banner warn');

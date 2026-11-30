@@ -166,7 +166,7 @@ class WebDataServerTest {
     fun unknownApiPathsAreNotFound() {
         assertEquals(404, request("GET", "/api/nope").first)
         assertEquals(405, request("GET", "/api/events").first)
-        assertEquals(405, request("GET", "/api/quotes/refresh").first)
+        assertEquals(404, request("GET", "/api/quotes/refresh").first)
     }
 
     @Test
@@ -298,8 +298,6 @@ class WebDataServerTest {
                 retainedCount = 0,
             )
         }
-
-        override suspend fun refreshQuotes(): QuoteStatusDto = QuoteStatusDto()
 
         override suspend fun createEvent(body: String): WriteResult {
             lastCreateBody = body

@@ -397,14 +397,6 @@ class WebPortfolioApiTest {
         assertTrue(unknownType.isFailure)
     }
 
-    @Test
-    fun refreshQuotesReturnsStatus() {
-        val env = environment()
-        val status = runBlocking { env.api.refreshQuotes() }
-        assertEquals("2026-11-19T00:00:00+08:00", status.fetchedAt)
-        assertTrue(status.failures.isEmpty())
-    }
-
     private fun body(draft: WebEventDraft): String = WEB_JSON.encodeToString(draft)
 
     private fun expenseDraft(amount: String): WebEventDraft = WebEventDraft(
@@ -475,7 +467,6 @@ class WebPortfolioApiTest {
 
     private class FixedQuotes(private val snapshot: QuoteSnapshot) : QuoteSource {
         override suspend fun ensure(data: PortfolioData): QuoteSnapshot = snapshot
-        override suspend fun refresh(data: PortfolioData): QuoteSnapshot = snapshot
         override fun fetchedAt(): String = "2026-11-19T00:00:00+08:00"
     }
 
