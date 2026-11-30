@@ -14,9 +14,8 @@ data class Meta(
 )
 
 /**
- * Marks an asset class that counts in total assets but stands outside the
- * rebalancing strategy: no target/range, excluded from every target base and
- * from rebalancing suggestions and statistics.
+ * Marks an asset class that counts in total assets but stands outside the rebalancing strategy: no
+ * target/range, excluded from every target base and from rebalancing suggestions and statistics.
  */
 const val SATELLITE_RULE = "satellite"
 
@@ -33,49 +32,50 @@ data class Category(
 )
 
 val Category.isSatellite: Boolean
-    get() = specialRule == SATELLITE_RULE
+  get() = specialRule == SATELLITE_RULE
 
 /**
- * Built-in display names of the asset classes: names are fixed product
- * concepts, never user-editable. A category outside the known set keeps the
- * name stored in the JSON file.
+ * Built-in display names of the asset classes: names are fixed product concepts, never
+ * user-editable. A category outside the known set keeps the name stored in the JSON file.
  */
 object CategoryNames {
-    const val SATELLITE = "卫星"
+  const val SATELLITE = "卫星"
 
-    private val BUILT_IN = mapOf(
-        CategoryIds.DIVIDEND to "红利",
-        CategoryIds.GROWTH to "成长",
-        CategoryIds.US_EQUITY to "美股",
-        CategoryIds.US_BOND to "美债",
-        CategoryIds.CN_BOND to "中债",
-        CategoryIds.GOLD to "黄金",
-        CategoryIds.CASH to "现金",
-    )
+  private val BUILT_IN =
+      mapOf(
+          CategoryIds.DIVIDEND to "红利",
+          CategoryIds.GROWTH to "成长",
+          CategoryIds.US_EQUITY to "美股",
+          CategoryIds.US_BOND to "美债",
+          CategoryIds.CN_BOND to "中债",
+          CategoryIds.GOLD to "黄金",
+          CategoryIds.CASH to "现金",
+      )
 
-    fun builtIn(category: Category): String =
-        BUILT_IN[category.id]
-            ?: if (category.specialRule == SATELLITE_RULE) SATELLITE else category.name
+  fun builtIn(category: Category): String =
+      BUILT_IN[category.id]
+          ?: if (category.specialRule == SATELLITE_RULE) SATELLITE else category.name
 }
 
 /**
- * Adds the built-in satellite category when the data has none, so the user
- * can pick it while creating an instrument without hand-editing JSON.
+ * Adds the built-in satellite category when the data has none, so the user can pick it while
+ * creating an instrument without hand-editing JSON.
  */
 fun PortfolioData.withSatelliteCategory(): PortfolioData {
-    if (settings.categories.any { it.specialRule == SATELLITE_RULE }) return this
-    if (settings.categories.any { it.id == CategoryIds.SATELLITE }) return this
-    val satellite = Category(
-        id = CategoryIds.SATELLITE,
-        name = CategoryNames.SATELLITE,
-        order = (settings.categories.maxOfOrNull { it.order } ?: 0) + 1,
-        color = "#00b894",
-        targetPct = BigDecimal.ZERO,
-        minPct = BigDecimal.ZERO,
-        maxPct = BigDecimal.ZERO,
-        specialRule = SATELLITE_RULE,
-    )
-    return copy(settings = settings.copy(categories = settings.categories + satellite))
+  if (settings.categories.any { it.specialRule == SATELLITE_RULE }) return this
+  if (settings.categories.any { it.id == CategoryIds.SATELLITE }) return this
+  val satellite =
+      Category(
+          id = CategoryIds.SATELLITE,
+          name = CategoryNames.SATELLITE,
+          order = (settings.categories.maxOfOrNull { it.order } ?: 0) + 1,
+          color = "#00b894",
+          targetPct = BigDecimal.ZERO,
+          minPct = BigDecimal.ZERO,
+          maxPct = BigDecimal.ZERO,
+          specialRule = SATELLITE_RULE,
+      )
+  return copy(settings = settings.copy(categories = settings.categories + satellite))
 }
 
 @Serializable
@@ -90,10 +90,7 @@ data class GoldSettings(
     val premiums: List<GoldPremium> = emptyList(),
 )
 
-@Serializable
-data class BackupSettings(
-    val retainCount: Int = 5,
-)
+@Serializable data class BackupSettings(val retainCount: Int = 5)
 
 @Serializable
 data class QuoteSettings(
@@ -102,10 +99,7 @@ data class QuoteSettings(
     val maxConcurrency: Int = 6,
 )
 
-@Serializable
-data class ChartSettings(
-    val defaultRange: String = "YTD",
-)
+@Serializable data class ChartSettings(val defaultRange: String = "YTD")
 
 @Serializable
 data class Settings(
@@ -119,9 +113,9 @@ data class Settings(
 
 @Serializable
 enum class InstitutionType {
-    @SerialName("bank") BANK,
-    @SerialName("broker") BROKER,
-    @SerialName("other") OTHER,
+  @SerialName("bank") BANK,
+  @SerialName("broker") BROKER,
+  @SerialName("other") OTHER,
 }
 
 @Serializable
@@ -135,15 +129,15 @@ data class Institution(
 
 @Serializable
 enum class InstrumentKind {
-    @SerialName("cash") CASH,
-    @SerialName("quoted") QUOTED,
+  @SerialName("cash") CASH,
+  @SerialName("quoted") QUOTED,
 }
 
 @Serializable
 enum class QuoteMode {
-    @SerialName("auto") AUTO,
-    @SerialName("manual") MANUAL,
-    @SerialName("none") NONE,
+  @SerialName("auto") AUTO,
+  @SerialName("manual") MANUAL,
+  @SerialName("none") NONE,
 }
 
 @Serializable
@@ -153,11 +147,7 @@ data class QuoteConfig(
     @Serializable(with = BigDecimalAsStringSerializer::class) val manualPrice: BigDecimal? = null,
 )
 
-@Serializable
-data class Precision(
-    val priceDecimals: Int = 2,
-    val quantityDecimals: Int = 2,
-)
+@Serializable data class Precision(val priceDecimals: Int = 2, val quantityDecimals: Int = 2)
 
 @Serializable
 data class Instrument(
@@ -174,17 +164,12 @@ data class Instrument(
     val notes: String = "",
 )
 
-@Serializable
-data class PositionRef(
-    val institutionId: String,
-    val instrumentId: String,
-)
+@Serializable data class PositionRef(val institutionId: String, val instrumentId: String)
 
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class PortfolioData(
-    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
-    val schemaVersion: Int = 1,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val schemaVersion: Int = 1,
     val meta: Meta = Meta(),
     val settings: Settings = Settings(),
     val institutions: List<Institution> = emptyList(),
@@ -192,20 +177,15 @@ data class PortfolioData(
     val events: List<Event> = emptyList(),
 )
 
-fun PortfolioData.institution(id: String): Institution? =
-    institutions.firstOrNull { it.id == id }
+fun PortfolioData.institution(id: String): Institution? = institutions.firstOrNull { it.id == id }
 
-fun PortfolioData.instrument(id: String): Instrument? =
-    instruments.firstOrNull { it.id == id }
+fun PortfolioData.instrument(id: String): Instrument? = instruments.firstOrNull { it.id == id }
 
-fun PortfolioData.category(id: String): Category? =
-    settings.categories.firstOrNull { it.id == id }
+fun PortfolioData.category(id: String): Category? = settings.categories.firstOrNull { it.id == id }
 
 fun PortfolioData.categoryOf(instrumentId: String): Category? =
     instrument(instrumentId)?.let { category(it.categoryId) }
 
 fun PortfolioData.goldPremium(institutionId: String): BigDecimal =
-    settings.gold.premiums
-        .firstOrNull { it.institutionId == institutionId }
-        ?.premiumCnyPerGram
+    settings.gold.premiums.firstOrNull { it.institutionId == institutionId }?.premiumCnyPerGram
         ?: BigDecimal.ZERO

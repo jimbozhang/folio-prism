@@ -62,93 +62,85 @@ fun SingleDatePickerDialog(
     minDate: LocalDate? = null,
     maxDate: LocalDate? = null,
 ) {
-    val selectableDates = remember(minDate, maxDate) {
+  val selectableDates =
+      remember(minDate, maxDate) {
         object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                val date = Instant.ofEpochMilli(utcTimeMillis)
-                    .atZone(ZoneOffset.UTC)
-                    .toLocalDate()
-                return (minDate == null || !date.isBefore(minDate)) &&
-                    (maxDate == null || !date.isAfter(maxDate))
-            }
+          override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+            val date = Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate()
+            return (minDate == null || !date.isBefore(minDate)) &&
+                (maxDate == null || !date.isAfter(maxDate))
+          }
 
-            override fun isSelectableYear(year: Int): Boolean =
-                (minDate == null || year >= minDate.year) &&
-                    (maxDate == null || year <= maxDate.year)
+          override fun isSelectableYear(year: Int): Boolean =
+              (minDate == null || year >= minDate.year) && (maxDate == null || year <= maxDate.year)
         }
-    }
-    val state = rememberDatePickerState(
-        initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-        selectableDates = selectableDates,
+      }
+  val state =
+      rememberDatePickerState(
+          initialSelectedDateMillis =
+              initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+          selectableDates = selectableDates,
+      )
+  DatePickerDialog(
+      onDismissRequest = onDismiss,
+      confirmButton = {
+        TextButton(
+            onClick = {
+              val millis = state.selectedDateMillis
+              if (millis != null) {
+                onSelected(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
+              }
+              onDismiss()
+            }
+        ) {
+          Text("确定", color = FolioGold)
+        }
+      },
+      dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = FolioMuted) } },
+  ) {
+    DatePicker(
+        state = state,
+        dateFormatter = remember { ChineseDatePickerFormatter() },
+        headline = {
+          val date = state.selectedDateMillis?.toUtcLocalDate()
+          Text(
+              text = date?.let { "${it.year} 年 ${it.monthValue} 月 ${it.dayOfMonth} 日" } ?: "选择日期",
+              style = MaterialTheme.typography.headlineMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 24.dp),
+          )
+        },
+        showModeToggle = true,
     )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val millis = state.selectedDateMillis
-                    if (millis != null) {
-                        onSelected(
-                            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate(),
-                        )
-                    }
-                    onDismiss()
-                },
-            ) {
-                Text("确定", color = FolioGold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = FolioMuted)
-            }
-        },
-    ) {
-        DatePicker(
-            state = state,
-            dateFormatter = remember { ChineseDatePickerFormatter() },
-            headline = {
-                val date = state.selectedDateMillis?.toUtcLocalDate()
-                Text(
-                    text = date?.let { "${it.year} 年 ${it.monthValue} 月 ${it.dayOfMonth} 日" }
-                        ?: "选择日期",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
-            },
-            showModeToggle = true,
-        )
-    }
+  }
 }
 
 /**
- * Material's Chinese date formatter omits "日" in some input-mode states. Keep
- * an explicit year/month/day rendering everywhere in the picker.
+ * Material's Chinese date formatter omits "日" in some input-mode states. Keep an explicit
+ * year/month/day rendering everywhere in the picker.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 private class ChineseDatePickerFormatter : DatePickerFormatter {
-    override fun formatMonthYear(utcTimeMillis: Long?, locale: Locale): String? {
-        val date = utcTimeMillis?.toUtcLocalDate() ?: return null
-        return "${date.year} 年 ${date.monthValue} 月"
-    }
+  override fun formatMonthYear(utcTimeMillis: Long?, locale: Locale): String? {
+    val date = utcTimeMillis?.toUtcLocalDate() ?: return null
+    return "${date.year} 年 ${date.monthValue} 月"
+  }
 
-    override fun formatDate(
-        utcTimeMillis: Long?,
-        locale: Locale,
-        forContentDescription: Boolean,
-    ): String? {
-        val date = utcTimeMillis?.toUtcLocalDate() ?: return null
-        val base = "${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日"
-        if (!forContentDescription) return base
-        val weekday = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.CHINA)
-        return base + weekday
-    }
+  override fun formatDate(
+      utcTimeMillis: Long?,
+      locale: Locale,
+      forContentDescription: Boolean,
+  ): String? {
+    val date = utcTimeMillis?.toUtcLocalDate() ?: return null
+    val base = "${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日"
+    if (!forContentDescription) return base
+    val weekday = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.CHINA)
+    return base + weekday
+  }
 }
 
 private fun Long.toUtcLocalDate(): LocalDate =
     Instant.ofEpochMilli(this).atZone(ZoneOffset.UTC).toLocalDate()
-
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,49 +150,38 @@ fun TimeOfDayPickerDialog(
     onDismiss: () -> Unit,
     onSelected: (LocalTime) -> Unit,
 ) {
-    val state = rememberTimePickerState(
-        initialHour = initialHour,
-        initialMinute = initialMinute,
-        is24Hour = true,
-    )
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color.White,
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "选择时间",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = FolioInk,
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                TimePicker(state = state)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("取消", color = FolioMuted)
-                    }
-                    TextButton(
-                        onClick = {
-                            onSelected(LocalTime.of(state.hour, state.minute))
-                            onDismiss()
-                        },
-                    ) {
-                        Text("确定", color = FolioGold)
-                    }
-                }
-            }
+  val state =
+      rememberTimePickerState(
+          initialHour = initialHour,
+          initialMinute = initialMinute,
+          is24Hour = true,
+      )
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(shape = RoundedCornerShape(24.dp), color = Color.White) {
+      Column(modifier = Modifier.padding(20.dp)) {
+        Text(text = "选择时间", style = MaterialTheme.typography.titleLarge, color = FolioInk)
+        Spacer(modifier = Modifier.height(16.dp))
+        TimePicker(state = state)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          TextButton(onClick = onDismiss) { Text("取消", color = FolioMuted) }
+          TextButton(
+              onClick = {
+                onSelected(LocalTime.of(state.hour, state.minute))
+                onDismiss()
+              }
+          ) {
+            Text("确定", color = FolioGold)
+          }
         }
+      }
     }
+  }
 }
 
 /**
- * Arbitrary chart range picker: quick presets plus independent start/end date
- * pickers (the Material date picker also accepts typed input).
+ * Arbitrary chart range picker: quick presets plus independent start/end date pickers (the Material
+ * date picker also accepts typed input).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -211,141 +192,117 @@ fun DateRangePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (DateRange) -> Unit,
 ) {
-    var from by remember { mutableStateOf(initial.from) }
-    var to by remember { mutableStateOf(initial.to) }
-    var editingStart by remember { mutableStateOf<Boolean?>(null) }
-    val activePreset = RangePreset.entries.firstOrNull { preset ->
+  var from by remember { mutableStateOf(initial.from) }
+  var to by remember { mutableStateOf(initial.to) }
+  var editingStart by remember { mutableStateOf<Boolean?>(null) }
+  val activePreset =
+      RangePreset.entries.firstOrNull { preset ->
         val range = DateRange.preset(preset, today, earliest)
         range.from == from && range.to == to
-    }
+      }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+  Dialog(
+      onDismissRequest = onDismiss,
+      properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.White,
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = Color.White,
+      Column(modifier = Modifier.padding(20.dp)) {
+        Text(text = "选择日期区间", style = MaterialTheme.typography.titleLarge, color = FolioInk)
+        Spacer(modifier = Modifier.height(14.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "选择日期区间",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = FolioInk,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RangePreset.entries.forEach { preset ->
-                        val presetRange = DateRange.preset(preset, today, earliest)
-                        FolioFilterChip(
-                            selected = activePreset == preset,
-                            onClick = {
-                                from = presetRange.from
-                                to = presetRange.to
-                            },
-                            label = preset.label,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                DateRangeRow(
-                    label = "开始日期",
-                    date = from,
-                    onClick = { editingStart = true },
-                )
-                HorizontalDivider(color = FolioDivider)
-                DateRangeRow(
-                    label = "结束日期",
-                    date = to,
-                    onClick = { editingStart = false },
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "共 ${DateRange(from, to).days} 天",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FolioMuted,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("取消", color = FolioMuted)
-                    }
-                    Button(
-                        onClick = {
-                            val finalTo = if (to.isAfter(today)) today else to
-                            val finalFrom = if (from.isAfter(finalTo)) finalTo else from
-                            onConfirm(DateRange(finalFrom, finalTo))
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = FolioGold,
-                            contentColor = Color(0xFF2B1D0E),
-                        ),
-                    ) {
-                        Text("确定")
-                    }
-                }
-            }
+          RangePreset.entries.forEach { preset ->
+            val presetRange = DateRange.preset(preset, today, earliest)
+            FolioFilterChip(
+                selected = activePreset == preset,
+                onClick = {
+                  from = presetRange.from
+                  to = presetRange.to
+                },
+                label = preset.label,
+            )
+          }
         }
-    }
-
-    val editingDate = editingStart
-    if (editingDate != null) {
-        SingleDatePickerDialog(
-            initial = if (editingDate) from else to,
-            minDate = today.minusYears(10),
-            maxDate = today,
-            onDismiss = { editingStart = null },
-            onSelected = { picked ->
-                if (editingDate) {
-                    from = picked
-                    if (to.isBefore(picked)) to = picked
-                } else {
-                    to = picked
-                    if (from.isAfter(picked)) from = picked
-                }
-            },
+        Spacer(modifier = Modifier.height(16.dp))
+        DateRangeRow(label = "开始日期", date = from, onClick = { editingStart = true })
+        HorizontalDivider(color = FolioDivider)
+        DateRangeRow(label = "结束日期", date = to, onClick = { editingStart = false })
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "共 ${DateRange(from, to).days} 天",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
         )
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          TextButton(onClick = onDismiss) { Text("取消", color = FolioMuted) }
+          Button(
+              onClick = {
+                val finalTo = if (to.isAfter(today)) today else to
+                val finalFrom = if (from.isAfter(finalTo)) finalTo else from
+                onConfirm(DateRange(finalFrom, finalTo))
+              },
+              colors =
+                  ButtonDefaults.buttonColors(
+                      containerColor = FolioGold,
+                      contentColor = Color(0xFF2B1D0E),
+                  ),
+          ) {
+            Text("确定")
+          }
+        }
+      }
     }
+  }
+
+  val editingDate = editingStart
+  if (editingDate != null) {
+    SingleDatePickerDialog(
+        initial = if (editingDate) from else to,
+        minDate = today.minusYears(10),
+        maxDate = today,
+        onDismiss = { editingStart = null },
+        onSelected = { picked ->
+          if (editingDate) {
+            from = picked
+            if (to.isBefore(picked)) to = picked
+          } else {
+            to = picked
+            if (from.isAfter(picked)) from = picked
+          }
+        },
+    )
+  }
 }
 
 @Composable
-private fun DateRangeRow(
-    label: String,
-    date: LocalDate,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = FolioMuted,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日",
-            style = MaterialTheme.typography.bodyLarge,
-            color = FolioInk,
-        )
-        Icon(
-            imageVector = Icons.Outlined.ExpandMore,
-            contentDescription = null,
-            tint = FolioMuted,
-            modifier = Modifier.padding(start = 4.dp),
-        )
-    }
+private fun DateRangeRow(label: String, date: LocalDate, onClick: () -> Unit) {
+  Row(
+      modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodyMedium,
+        color = FolioMuted,
+        modifier = Modifier.weight(1f),
+    )
+    Text(
+        text = "${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日",
+        style = MaterialTheme.typography.bodyLarge,
+        color = FolioInk,
+    )
+    Icon(
+        imageVector = Icons.Outlined.ExpandMore,
+        contentDescription = null,
+        tint = FolioMuted,
+        modifier = Modifier.padding(start = 4.dp),
+    )
+  }
 }

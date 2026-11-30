@@ -4,8 +4,8 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 /**
- * Derived CNY amounts (position values, flows, stats) are rounded to the fen.
- * Stored native-currency amounts and quantities keep their own precision.
+ * Derived CNY amounts (position values, flows, stats) are rounded to the fen. Stored
+ * native-currency amounts and quantities keep their own precision.
  */
 const val CNY_SCALE = 2
 

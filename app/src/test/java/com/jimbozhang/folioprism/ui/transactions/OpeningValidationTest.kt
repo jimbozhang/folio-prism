@@ -14,45 +14,44 @@ import org.junit.Test
 
 class OpeningValidationTest {
 
-    private val existing = opening(ref(INST_A, CASH_CNY), amount = "100", date = DATE1)
+  private val existing = opening(ref(INST_A, CASH_CNY), amount = "100", date = DATE1)
 
-    private fun data() = portfolio(
-        instruments = listOf(cashInstrument(CASH_CNY, "CNY")),
-        events = listOf(existing),
-    )
+  private fun data() =
+      portfolio(instruments = listOf(cashInstrument(CASH_CNY, "CNY")), events = listOf(existing))
 
-    private fun newForm(): EventForm = EventForm(null, data()).apply {
+  private fun newForm(): EventForm =
+      EventForm(null, data()).apply {
         type = "opening"
         openingInstitutionId = INST_A
         openingInstrumentId = CASH_CNY
         openingValue = "50"
-    }
+      }
 
-    @Test
-    fun secondOpeningForSamePositionIsRejected() {
-        val result = buildEvents(data(), QuoteSnapshot(), newForm(), null)
+  @Test
+  fun secondOpeningForSamePositionIsRejected() {
+    val result = buildEvents(data(), QuoteSnapshot(), newForm(), null)
 
-        assertTrue(result.isFailure)
-        val message = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue(message.contains("2026-01-01"))
-        assertTrue(message.contains("期初"))
-    }
+    assertTrue(result.isFailure)
+    val message = result.exceptionOrNull()?.message.orEmpty()
+    assertTrue(message.contains("2026-01-01"))
+    assertTrue(message.contains("期初"))
+  }
 
-    @Test
-    fun editingExistingOpeningIsAllowed() {
-        val form = EventForm(existing, data()).apply { openingValue = "120" }
+  @Test
+  fun editingExistingOpeningIsAllowed() {
+    val form = EventForm(existing, data()).apply { openingValue = "120" }
 
-        val result = buildEvents(data(), QuoteSnapshot(), form, existing)
+    val result = buildEvents(data(), QuoteSnapshot(), form, existing)
 
-        assertTrue(result.isSuccess)
-    }
+    assertTrue(result.isSuccess)
+  }
 
-    @Test
-    fun openingForDifferentPositionIsAllowed() {
-        val form = newForm().apply { openingInstitutionId = INST_B }
+  @Test
+  fun openingForDifferentPositionIsAllowed() {
+    val form = newForm().apply { openingInstitutionId = INST_B }
 
-        val result = buildEvents(data(), QuoteSnapshot(), form, null)
+    val result = buildEvents(data(), QuoteSnapshot(), form, null)
 
-        assertTrue(result.isSuccess)
-    }
+    assertTrue(result.isSuccess)
+  }
 }

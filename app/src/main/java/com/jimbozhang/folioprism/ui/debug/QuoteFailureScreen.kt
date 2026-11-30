@@ -47,100 +47,92 @@ fun QuoteFailureScreen(
     onSaveLog: ((Result<String>) -> Unit) -> Unit,
     onSetManualPrice: (String, BigDecimal) -> Unit,
 ) {
-    val context = LocalContext.current
-    val institutionNames = remember(data) {
-        data.institutions.associate { it.id to it.name }
-    }
-    var manualTarget by remember { mutableStateOf<QuoteFailure?>(null) }
+  val context = LocalContext.current
+  val institutionNames = remember(data) { data.institutions.associate { it.id to it.name } }
+  var manualTarget by remember { mutableStateOf<QuoteFailure?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(16.dp),
+  Column(
+      modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)
+  ) {
+    Text(
+        text = "行情获取失败",
+        style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.error,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+        text = "任一必需价格获取失败时不会进入主界面。",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+
+    LazyColumn(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = "行情获取失败",
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.error,
+      items(failures) { failure ->
+        FailureCard(
+            failure = failure,
+            institutionNames = institutionNames,
+            onManualPrice = { manualTarget = failure },
         )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "任一必需价格获取失败时不会进入主界面。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+      }
+      item {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors =
+                CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            items(failures) { failure ->
-                FailureCard(
-                    failure = failure,
-                    institutionNames = institutionNames,
-                    onManualPrice = { manualTarget = failure },
-                )
+          Column(modifier = Modifier.padding(12.dp)) {
+            Text("日志", style = MaterialTheme.typography.titleSmall)
+            Spacer(modifier = Modifier.height(4.dp))
+            SelectionContainer {
+              Text(
+                  text = logs.takeLast(200).joinToString("\n").ifBlank { "（无日志）" },
+                  style = MaterialTheme.typography.bodySmall,
+                  fontFamily = FontFamily.Monospace,
+              )
             }
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("日志", style = MaterialTheme.typography.titleSmall)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        SelectionContainer {
-                            Text(
-                                text = logs.takeLast(200).joinToString("\n").ifBlank { "（无日志）" },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-                }
-            }
+          }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-                onClick = onRefresh,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("刷新")
-            }
-            OutlinedButton(
-                onClick = {
-                    onSaveLog { result ->
-                        result.onSuccess {
-                            Toast.makeText(context, "日志已保存：$it", Toast.LENGTH_LONG).show()
-                        }.onFailure {
-                            Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("保存日志")
-            }
-        }
+      }
     }
 
-    manualTarget?.let { target ->
-        ManualPriceDialog(
-            failure = target,
-            currency = target.instrumentId
-                ?.let { id -> data.instruments.firstOrNull { it.id == id }?.currency },
-            onDismiss = { manualTarget = null },
-            onConfirm = { price ->
-                target.instrumentId?.let { onSetManualPrice(it, price) }
-                manualTarget = null
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+      Button(onClick = onRefresh, modifier = Modifier.weight(1f)) { Text("刷新") }
+      OutlinedButton(
+          onClick = {
+            onSaveLog { result ->
+              result
+                  .onSuccess { Toast.makeText(context, "日志已保存：$it", Toast.LENGTH_LONG).show() }
+                  .onFailure {
+                    Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_LONG).show()
+                  }
+            }
+          },
+          modifier = Modifier.weight(1f),
+      ) {
+        Text("保存日志")
+      }
+    }
+  }
+
+  manualTarget?.let { target ->
+    ManualPriceDialog(
+        failure = target,
+        currency =
+            target.instrumentId?.let { id ->
+              data.instruments.firstOrNull { it.id == id }?.currency
             },
-        )
-    }
+        onDismiss = { manualTarget = null },
+        onConfirm = { price ->
+          target.instrumentId?.let { onSetManualPrice(it, price) }
+          manualTarget = null
+        },
+    )
+  }
 }
 
 @Composable
@@ -149,48 +141,44 @@ private fun FailureCard(
     institutionNames: Map<String, String>,
     onManualPrice: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = failure.instrumentCode ?: failure.instrumentName ?: "汇率",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            failure.instrumentName?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (failure.institutionIds.isNotEmpty()) {
-                Text(
-                    text = "机构：" + failure.institutionIds.joinToString("、") {
-                        institutionNames[it] ?: it
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                text = "类型：${failure.kind.name} · 来源：${failure.source}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = failure.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-            if (failure.instrumentId != null) {
-                TextButton(onClick = onManualPrice) {
-                    Text("设置手工价格并重试")
-                }
-            }
-        }
+  Card(
+      modifier = Modifier.fillMaxWidth(),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(modifier = Modifier.padding(12.dp)) {
+      Text(
+          text = failure.instrumentCode ?: failure.instrumentName ?: "汇率",
+          style = MaterialTheme.typography.titleSmall,
+      )
+      failure.instrumentName?.let {
+        Text(
+            text = it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (failure.institutionIds.isNotEmpty()) {
+        Text(
+            text = "机构：" + failure.institutionIds.joinToString("、") { institutionNames[it] ?: it },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Text(
+          text = "类型：${failure.kind.name} · 来源：${failure.source}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Text(
+          text = failure.message,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+      )
+      if (failure.instrumentId != null) {
+        TextButton(onClick = onManualPrice) { Text("设置手工价格并重试") }
+      }
     }
+  }
 }
 
 @Composable
@@ -200,56 +188,52 @@ private fun ManualPriceDialog(
     onDismiss: () -> Unit,
     onConfirm: (BigDecimal) -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+  var text by remember { mutableStateOf("") }
+  var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("设置手工价格") },
-        text = {
-            Column {
-                Text(
-                    text = "${failure.instrumentCode ?: ""} ${failure.instrumentName ?: ""}".trim(),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = {
-                        text = it
-                        error = null
-                    },
-                    label = { Text(currency?.let { "价格（$it）" } ?: "价格") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = error != null,
-                    singleLine = true,
-                )
-                error?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text("设置手工价格") },
+      text = {
+        Column {
+          Text(
+              text = "${failure.instrumentCode ?: ""} ${failure.instrumentName ?: ""}".trim(),
+              style = MaterialTheme.typography.bodyMedium,
+          )
+          OutlinedTextField(
+              value = text,
+              onValueChange = {
+                text = it
+                error = null
+              },
+              label = { Text(currency?.let { "价格（$it）" } ?: "价格") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              isError = error != null,
+              singleLine = true,
+          )
+          error?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(
+            onClick = {
+              val price = text.toBigDecimalOrNull()
+              if (price == null || price.signum() <= 0) {
+                error = "请输入大于 0 的数字"
+              } else {
+                onConfirm(price)
+              }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val price = text.toBigDecimalOrNull()
-                    if (price == null || price.signum() <= 0) {
-                        error = "请输入大于 0 的数字"
-                    } else {
-                        onConfirm(price)
-                    }
-                },
-            ) {
-                Text("保存并重试")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
+        ) {
+          Text("保存并重试")
+        }
+      },
+      dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+  )
 }

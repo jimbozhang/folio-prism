@@ -22,8 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FilterList
@@ -61,6 +61,8 @@ import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.IncomeKind
+import com.jimbozhang.folioprism.domain.model.Instrument
+import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.PositionRef
@@ -68,8 +70,6 @@ import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.toMoneyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
-import com.jimbozhang.folioprism.domain.model.Instrument
-import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.ui.components.formatCashNative
 import com.jimbozhang.folioprism.ui.components.formatCashNumber
 import com.jimbozhang.folioprism.ui.components.formatNative
@@ -88,10 +88,7 @@ import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 
-private data class EventDay(
-    val date: LocalDate,
-    val events: List<Event>,
-)
+private data class EventDay(val date: LocalDate, val events: List<Event>)
 
 @Composable
 fun TransactionsScreen(
@@ -101,218 +98,203 @@ fun TransactionsScreen(
     onRequestQuote: (Instrument) -> Unit = {},
     contentPadding: PaddingValues,
 ) {
-    var showEditor by remember { mutableStateOf(false) }
-    var editingEvent by remember { mutableStateOf<Event?>(null) }
-    var viewingEvent by remember { mutableStateOf<Event?>(null) }
-    var showFilterSheet by remember { mutableStateOf(false) }
-    // Saved individually so the filter survives bottom-tab switches.
-    var filterType by rememberSaveable { mutableStateOf<String?>(null) }
-    var filterInstitution by rememberSaveable { mutableStateOf<String?>(null) }
-    var filterInstrument by rememberSaveable { mutableStateOf<String?>(null) }
-    val filter = TransactionFilter(filterType, filterInstitution, filterInstrument)
-    val updateFilter: (TransactionFilter) -> Unit = {
-        filterType = it.type
-        filterInstitution = it.institutionId
-        filterInstrument = it.instrumentId
-    }
-    val categoryNames = remember(data.settings.categories) {
-        data.settings.categories.associate { it.id to it.name }
-    }
-    val sorted = remember(data.events) {
-        data.events.sortedWith(eventComparator().reversed())
-    }
-    val filtered = remember(sorted, filter) {
-        sorted.filter { filter.matches(it) }
-    }
-    val days = remember(filtered) {
-        filtered.groupBy { it.localDate() }
-            .map { (date, events) -> EventDay(date, events) }
-    }
-    val openNewEvent: () -> Unit = {
-        editingEvent = null
-        showEditor = true
-    }
+  var showEditor by remember { mutableStateOf(false) }
+  var editingEvent by remember { mutableStateOf<Event?>(null) }
+  var viewingEvent by remember { mutableStateOf<Event?>(null) }
+  var showFilterSheet by remember { mutableStateOf(false) }
+  // Saved individually so the filter survives bottom-tab switches.
+  var filterType by rememberSaveable { mutableStateOf<String?>(null) }
+  var filterInstitution by rememberSaveable { mutableStateOf<String?>(null) }
+  var filterInstrument by rememberSaveable { mutableStateOf<String?>(null) }
+  val filter = TransactionFilter(filterType, filterInstitution, filterInstrument)
+  val updateFilter: (TransactionFilter) -> Unit = {
+    filterType = it.type
+    filterInstitution = it.institutionId
+    filterInstrument = it.instrumentId
+  }
+  val categoryNames =
+      remember(data.settings.categories) { data.settings.categories.associate { it.id to it.name } }
+  val sorted = remember(data.events) { data.events.sortedWith(eventComparator().reversed()) }
+  val filtered = remember(sorted, filter) { sorted.filter { filter.matches(it) } }
+  val days =
+      remember(filtered) {
+        filtered.groupBy { it.localDate() }.map { (date, events) -> EventDay(date, events) }
+      }
+  val openNewEvent: () -> Unit = {
+    editingEvent = null
+    showEditor = true
+  }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = contentPadding.calculateTopPadding() + 16.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "交易",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                TransactionFilterButton(
-                    activeCount = filter.activeCount,
-                    onClick = { showFilterSheet = true },
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .clickable(onClick = openNewEvent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(FolioGoldSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "记一笔",
-                            tint = FolioGold,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-        if (!filter.isEmpty) {
-            item {
-                ActiveFilterRow(
-                    data = data,
-                    filter = filter,
-                    onFilterChange = updateFilter,
-                )
-            }
-        }
-            if (filtered.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                    ) {
-                        Text(
-                            text = if (sorted.isEmpty()) {
-                                "暂无事件。"
-                            } else {
-                                "当前筛选下没有事件。"
-                            },
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            } else {
-                items(days, key = { it.date.toString() }) { day ->
-                    DayGroup(
-                        day = day,
-                        data = data,
-                        categoryNames = categoryNames,
-                        onView = { event -> viewingEvent = event },
-                    )
-                }
-            }
-        }
-
-    viewingEvent?.let { event ->
-        EventDetailDialog(
-            data = data,
-            event = event,
-            onDismiss = { viewingEvent = null },
-            onEdit = {
-                viewingEvent = null
-                editingEvent = event
-                showEditor = true
-            },
+  LazyColumn(
+      modifier = Modifier.fillMaxSize(),
+      contentPadding =
+          PaddingValues(
+              start = 16.dp,
+              end = 16.dp,
+              top = contentPadding.calculateTopPadding() + 16.dp,
+              bottom = contentPadding.calculateBottomPadding() + 16.dp,
+          ),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    item {
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+            text = "交易",
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.weight(1f),
         )
+        TransactionFilterButton(
+            activeCount = filter.activeCount,
+            onClick = { showFilterSheet = true },
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(
+            modifier =
+                Modifier.minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(onClick = openNewEvent),
+            contentAlignment = Alignment.Center,
+        ) {
+          Box(
+              modifier = Modifier.size(30.dp).clip(CircleShape).background(FolioGoldSoft),
+              contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = "记一笔",
+                tint = FolioGold,
+                modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
     }
-
-    if (showEditor) {
-        EventEditorDialog(
+    if (!filter.isEmpty) {
+      item { ActiveFilterRow(data = data, filter = filter, onFilterChange = updateFilter) }
+    }
+    if (filtered.isEmpty()) {
+      item {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors =
+                CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+          Text(
+              text =
+                  if (sorted.isEmpty()) {
+                    "暂无事件。"
+                  } else {
+                    "当前筛选下没有事件。"
+                  },
+              modifier = Modifier.padding(16.dp),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    } else {
+      items(days, key = { it.date.toString() }) { day ->
+        DayGroup(
+            day = day,
             data = data,
-            quotes = quotes,
-            initial = editingEvent,
-            onDismiss = { showEditor = false },
-            onRequestQuote = onRequestQuote,
-            onDelete = editingEvent?.let { event ->
-                {
-                    val remove = linkedIdsToRemove(data, event)
-                    onUpdateData { current ->
-                        current.copy(events = current.events.filterNot { it.id in remove })
-                    }
-                    showEditor = false
-                    editingEvent = null
-                }
-            },
-            onSave = { newEvents ->
-                val old = editingEvent
+            categoryNames = categoryNames,
+            onView = { event -> viewingEvent = event },
+        )
+      }
+    }
+  }
+
+  viewingEvent?.let { event ->
+    EventDetailDialog(
+        data = data,
+        event = event,
+        onDismiss = { viewingEvent = null },
+        onEdit = {
+          viewingEvent = null
+          editingEvent = event
+          showEditor = true
+        },
+    )
+  }
+
+  if (showEditor) {
+    EventEditorDialog(
+        data = data,
+        quotes = quotes,
+        initial = editingEvent,
+        onDismiss = { showEditor = false },
+        onRequestQuote = onRequestQuote,
+        onDelete =
+            editingEvent?.let { event ->
+              {
+                val remove = linkedIdsToRemove(data, event)
                 onUpdateData { current ->
-                    var events = current.events
-                    if (old != null) {
-                        val remove = linkedIdsToRemove(current, old)
-                        events = events.filterNot { it.id in remove }
-                    }
-                    current.copy(events = events + newEvents)
+                  current.copy(events = current.events.filterNot { it.id in remove })
                 }
                 showEditor = false
+                editingEvent = null
+              }
             },
-        )
-    }
+        onSave = { newEvents ->
+          val old = editingEvent
+          onUpdateData { current ->
+            var events = current.events
+            if (old != null) {
+              val remove = linkedIdsToRemove(current, old)
+              events = events.filterNot { it.id in remove }
+            }
+            current.copy(events = events + newEvents)
+          }
+          showEditor = false
+        },
+    )
+  }
 
-    if (showFilterSheet) {
-        TransactionFilterSheet(
-            data = data,
-            filter = filter,
-            resultCount = filtered.size,
-            onFilterChange = updateFilter,
-            onDismiss = { showFilterSheet = false },
-        )
-    }
+  if (showFilterSheet) {
+    TransactionFilterSheet(
+        data = data,
+        filter = filter,
+        resultCount = filtered.size,
+        onFilterChange = updateFilter,
+        onDismiss = { showFilterSheet = false },
+    )
+  }
 }
 
 @Composable
-private fun TransactionFilterButton(
-    activeCount: Int,
-    onClick: () -> Unit,
-) {
-    val active = activeCount > 0
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (active) FolioGold else FolioGoldSoft,
-        contentColor = if (active) Color(0xFF2B1D0E) else FolioGold,
+private fun TransactionFilterButton(activeCount: Int, onClick: () -> Unit) {
+  val active = activeCount > 0
+  Surface(
+      onClick = onClick,
+      shape = CircleShape,
+      color = if (active) FolioGold else FolioGoldSoft,
+      contentColor = if (active) Color(0xFF2B1D0E) else FolioGold,
+  ) {
+    Row(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.FilterList,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = if (active) "筛选 · $activeCount" else "筛选",
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
-        }
+      Icon(
+          imageVector = Icons.Outlined.FilterList,
+          contentDescription = null,
+          modifier = Modifier.size(15.dp),
+      )
+      Text(
+          text = if (active) "筛选 · $activeCount" else "筛选",
+          style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
+      )
     }
+  }
 }
 
 /**
- * Removable chips for the filters currently in force, so the list never hides
- * why it is short. Wraps instead of scrolling so no chip or action is cut off.
+ * Removable chips for the filters currently in force, so the list never hides why it is short.
+ * Wraps instead of scrolling so no chip or action is cut off.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -321,68 +303,63 @@ private fun ActiveFilterRow(
     filter: TransactionFilter,
     onFilterChange: (TransactionFilter) -> Unit,
 ) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        filter.type?.let { type ->
-            val label = eventTypeFilterOptions.firstOrNull { it.first == type }?.second ?: type
-            ActiveFilterChip(label) { onFilterChange(filter.copy(type = null)) }
-        }
-        filter.institutionId?.let { id ->
-            val label = data.institutions.firstOrNull { it.id == id }?.name ?: id
-            ActiveFilterChip(label) { onFilterChange(filter.copy(institutionId = null)) }
-        }
-        filter.instrumentId?.let { id ->
-            val label = data.instrument(id)
-                ?.let { "${it.code} ${it.name}" }
-                ?: id
-            ActiveFilterChip(label) { onFilterChange(filter.copy(instrumentId = null)) }
-        }
-        if (filter.activeCount > 1) {
-            Text(
-                text = "清除",
-                style = MaterialTheme.typography.labelLarge,
-                color = FolioGold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { onFilterChange(TransactionFilter()) }
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-            )
-        }
+  FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    filter.type?.let { type ->
+      val label = eventTypeFilterOptions.firstOrNull { it.first == type }?.second ?: type
+      ActiveFilterChip(label) { onFilterChange(filter.copy(type = null)) }
     }
+    filter.institutionId?.let { id ->
+      val label = data.institutions.firstOrNull { it.id == id }?.name ?: id
+      ActiveFilterChip(label) { onFilterChange(filter.copy(institutionId = null)) }
+    }
+    filter.instrumentId?.let { id ->
+      val label = data.instrument(id)?.let { "${it.code} ${it.name}" } ?: id
+      ActiveFilterChip(label) { onFilterChange(filter.copy(instrumentId = null)) }
+    }
+    if (filter.activeCount > 1) {
+      Text(
+          text = "清除",
+          style = MaterialTheme.typography.labelLarge,
+          color = FolioGold,
+          modifier =
+              Modifier.clip(RoundedCornerShape(6.dp))
+                  .clickable { onFilterChange(TransactionFilter()) }
+                  .padding(horizontal = 6.dp, vertical = 5.dp),
+      )
+    }
+  }
 }
 
 @Composable
-private fun ActiveFilterChip(
-    label: String,
-    onClear: () -> Unit,
-) {
-    Surface(
-        onClick = onClear,
-        shape = CircleShape,
-        color = FolioGoldSoft,
-        contentColor = FolioGold,
+private fun ActiveFilterChip(label: String, onClear: () -> Unit) {
+  Surface(
+      onClick = onClear,
+      shape = CircleShape,
+      color = FolioGoldSoft,
+      contentColor = FolioGold,
+  ) {
+    Row(
+        modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "移除筛选",
-                modifier = Modifier.size(14.dp),
-            )
-        }
+      Text(
+          text = label,
+          style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+      )
+      Icon(
+          imageVector = Icons.Outlined.Close,
+          contentDescription = "移除筛选",
+          modifier = Modifier.size(14.dp),
+      )
     }
+  }
 }
 
 @Composable
@@ -392,47 +369,45 @@ private fun DayGroup(
     categoryNames: Map<String, String>,
     onView: (Event) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = dayLabel(day.date),
-                style = MaterialTheme.typography.labelMedium,
-                color = FolioMuted,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "${day.events.size} 笔",
-                style = MaterialTheme.typography.labelSmall,
-                color = FolioMuted,
-            )
-        }
-        Spacer(modifier = Modifier.height(5.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        ) {
-            Column {
-                day.events.forEachIndexed { index, event ->
-                    if (index > 0) {
-                        HorizontalDivider(color = FolioDivider)
-                    }
-                    EventRow(
-                        event = event,
-                        data = data,
-                        categoryNames = categoryNames,
-                        onClick = { onView(event) },
-                    )
-                }
-            }
-        }
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+          text = dayLabel(day.date),
+          style = MaterialTheme.typography.labelMedium,
+          color = FolioMuted,
+          modifier = Modifier.weight(1f),
+      )
+      Text(
+          text = "${day.events.size} 笔",
+          style = MaterialTheme.typography.labelSmall,
+          color = FolioMuted,
+      )
     }
+    Spacer(modifier = Modifier.height(5.dp))
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+      Column {
+        day.events.forEachIndexed { index, event ->
+          if (index > 0) {
+            HorizontalDivider(color = FolioDivider)
+          }
+          EventRow(
+              event = event,
+              data = data,
+              categoryNames = categoryNames,
+              onClick = { onView(event) },
+          )
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -442,239 +417,240 @@ private fun EventRow(
     categoryNames: Map<String, String>,
     onClick: () -> Unit,
 ) {
-    val accent = eventAccent(event)
-    val secondary = eventSecondaryAmount(data, event)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+  val accent = eventAccent(event)
+  val secondary = eventSecondaryAmount(data, event)
+  Row(
+      modifier =
+          Modifier.fillMaxWidth()
+              .clickable(onClick = onClick)
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(
+        modifier = Modifier.size(36.dp).clip(CircleShape).background(accent.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = eventIcon(event),
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = eventTypeLabel(event),
-                style = MaterialTheme.typography.bodyMedium,
-                color = FolioInk,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = eventSubtitle(data, categoryNames, event),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (event.note.isNotBlank()) {
-                Text(
-                    text = event.note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FolioMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = eventAmount(data, event),
-                style = MaterialTheme.typography.bodyMedium,
-                color = FolioInk,
-                maxLines = 1,
-            )
-            secondary?.let { (text, color) ->
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = color,
-                    maxLines = 1,
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(2.dp))
-        Icon(
-            imageVector = Icons.Outlined.ChevronRight,
-            contentDescription = null,
-            tint = FolioMuted,
-            modifier = Modifier.size(15.dp),
-        )
+      Icon(
+          imageVector = eventIcon(event),
+          contentDescription = null,
+          tint = accent,
+          modifier = Modifier.size(19.dp),
+      )
     }
+    Spacer(modifier = Modifier.width(10.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+          text = eventTypeLabel(event),
+          style = MaterialTheme.typography.bodyMedium,
+          color = FolioInk,
+          maxLines = 1,
+      )
+      Spacer(modifier = Modifier.height(1.dp))
+      Text(
+          text = eventSubtitle(data, categoryNames, event),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+      )
+      if (event.note.isNotBlank()) {
+        Text(
+            text = event.note,
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(8.dp))
+    Column(horizontalAlignment = Alignment.End) {
+      Text(
+          text = eventAmount(data, event),
+          style = MaterialTheme.typography.bodyMedium,
+          color = FolioInk,
+          maxLines = 1,
+      )
+      secondary?.let { (text, color) ->
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(2.dp))
+    Icon(
+        imageVector = Icons.Outlined.ChevronRight,
+        contentDescription = null,
+        tint = FolioMuted,
+        modifier = Modifier.size(15.dp),
+    )
+  }
 }
 
-internal fun eventIcon(event: Event): ImageVector = when (event) {
-    is TransferEvent -> Icons.Outlined.SwapHoriz
-    is IncomeEvent -> Icons.Outlined.Payments
-    is ExternalEvent -> Icons.Outlined.AccountBalanceWallet
-    is ExpenseEvent -> Icons.AutoMirrored.Outlined.ReceiptLong
-    is OpeningEvent -> Icons.Outlined.Flag
-    is AdjustmentEvent -> Icons.Outlined.Tune
-}
+internal fun eventIcon(event: Event): ImageVector =
+    when (event) {
+      is TransferEvent -> Icons.Outlined.SwapHoriz
+      is IncomeEvent -> Icons.Outlined.Payments
+      is ExternalEvent -> Icons.Outlined.AccountBalanceWallet
+      is ExpenseEvent -> Icons.AutoMirrored.Outlined.ReceiptLong
+      is OpeningEvent -> Icons.Outlined.Flag
+      is AdjustmentEvent -> Icons.Outlined.Tune
+    }
 
-internal fun eventAccent(event: Event): Color = when (event) {
-    is TransferEvent -> FolioGold
-    is IncomeEvent -> FolioCoral
-    is ExternalEvent -> FolioBlue
-    is ExpenseEvent -> FolioGreen
-    is OpeningEvent -> FolioPurple
-    is AdjustmentEvent -> FolioMuted
-}
+internal fun eventAccent(event: Event): Color =
+    when (event) {
+      is TransferEvent -> FolioGold
+      is IncomeEvent -> FolioCoral
+      is ExternalEvent -> FolioBlue
+      is ExpenseEvent -> FolioGreen
+      is OpeningEvent -> FolioPurple
+      is AdjustmentEvent -> FolioMuted
+    }
 
-internal fun eventTypeLabel(event: Event): String = when (event) {
-    is TransferEvent -> "转账"
-    is IncomeEvent -> if (event.kind == IncomeKind.DIVIDEND) "分红" else "利息"
-    is ExternalEvent -> if (event.direction == ExternalDirection.IN) "外部入金" else "外部出金"
-    is ExpenseEvent -> "损耗"
-    is OpeningEvent -> "期初"
-    is AdjustmentEvent -> "调整"
-}
+internal fun eventTypeLabel(event: Event): String =
+    when (event) {
+      is TransferEvent -> "转账"
+      is IncomeEvent -> if (event.kind == IncomeKind.DIVIDEND) "分红" else "利息"
+      is ExternalEvent -> if (event.direction == ExternalDirection.IN) "外部入金" else "外部出金"
+      is ExpenseEvent -> "损耗"
+      is OpeningEvent -> "期初"
+      is AdjustmentEvent -> "调整"
+    }
 
 private fun eventSubtitle(
     data: PortfolioData,
     categoryNames: Map<String, String>,
     event: Event,
-): String = when (event) {
-    is TransferEvent -> "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
+): String =
+    when (event) {
+      is TransferEvent -> "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
 
-    is IncomeEvent -> {
+      is IncomeEvent -> {
         val source = event.source?.let { shortPosition(data, it) } ?: "外部"
         val path = "$source → ${shortPosition(data, event.destination)}"
         if (event.immediateExternalWithdrawal) "$path · 已转出" else path
-    }
+      }
 
-    is ExternalEvent -> shortPosition(data, event.position)
+      is ExternalEvent -> shortPosition(data, event.position)
 
-    is ExpenseEvent -> {
+      is ExpenseEvent -> {
         val position = event.position?.let { shortPosition(data, it) } ?: "非现金损耗"
         val category = categoryNames[event.categoryId] ?: event.categoryId
         "$position · $category"
+      }
+
+      is OpeningEvent -> shortPosition(data, event.position)
+
+      is AdjustmentEvent -> "${shortPosition(data, event.position)} · ${event.reason}"
     }
 
-    is OpeningEvent -> shortPosition(data, event.position)
-
-    is AdjustmentEvent -> "${shortPosition(data, event.position)} · ${event.reason}"
-}
-
-internal fun eventAmount(data: PortfolioData, event: Event): String = when (event) {
-    is TransferEvent -> {
+internal fun eventAmount(data: PortfolioData, event: Event): String =
+    when (event) {
+      is TransferEvent -> {
         val instrument = data.instrument(event.to.instrumentId)
         when {
-            instrument == null -> "--"
-            instrument.kind == InstrumentKind.CASH ->
-                formatCashNative(event.toQuantity, instrument.currency)
-            event.toPrice != null ->
-                formatNative(
-                    event.toQuantity.multiply(event.toPrice).toMoneyAmount(),
-                    instrument.currency,
-                )
-            else -> formatQuantity(event.toQuantity) + " " + instrument.unit
+          instrument == null -> "--"
+          instrument.kind == InstrumentKind.CASH ->
+              formatCashNative(event.toQuantity, instrument.currency)
+          event.toPrice != null ->
+              formatNative(
+                  event.toQuantity.multiply(event.toPrice).toMoneyAmount(),
+                  instrument.currency,
+              )
+          else -> formatQuantity(event.toQuantity) + " " + instrument.unit
         }
-    }
+      }
 
-    is IncomeEvent -> "+" + formatCashNative(event.amount, event.currency)
+      is IncomeEvent -> "+" + formatCashNative(event.amount, event.currency)
 
-    is ExternalEvent -> {
+      is ExternalEvent -> {
         val sign = if (event.direction == ExternalDirection.IN) "+" else "-"
         sign + formatCashNative(event.amount.abs(), event.currency)
-    }
+      }
 
-    is ExpenseEvent -> {
+      is ExpenseEvent -> {
         val sign = if (event.amount.signum() >= 0) "-" else "+"
         sign + formatCashNative(event.amount.abs(), event.currency)
-    }
+      }
 
-    is OpeningEvent -> {
+      is OpeningEvent -> {
         val instrument = data.instrument(event.position.instrumentId)
         val unit = instrument?.unit ?: "份"
         val isCash = instrument?.kind == InstrumentKind.CASH
         event.quantity?.let { quantity ->
-            (if (isCash) formatCashNumber(quantity) else formatQuantity(quantity)) + " " + unit
+          (if (isCash) formatCashNumber(quantity) else formatQuantity(quantity)) + " " + unit
         }
             ?: event.amount?.let { amount ->
-                if (isCash) {
-                    formatCashNative(amount, instrument.currency)
-                } else {
-                    formatNative(amount, instrument?.currency ?: "CNY")
-                }
+              if (isCash) {
+                formatCashNative(amount, instrument.currency)
+              } else {
+                formatNative(amount, instrument?.currency ?: "CNY")
+              }
             }
             ?: "--"
-    }
+      }
 
-    is AdjustmentEvent -> {
+      is AdjustmentEvent -> {
         val instrument = data.instrument(event.position.instrumentId)
         val unit = instrument?.unit ?: "份"
         val isCash = instrument?.kind == InstrumentKind.CASH
         when {
-            event.deltaQuantity != null ->
-                if (isCash) signedCashQuantity(event.deltaQuantity, unit)
-                else signedQuantity(event.deltaQuantity, unit)
-            event.deltaAmount != null ->
-                if (isCash) signedCashNative(event.deltaAmount, instrument?.currency ?: "CNY")
-                else signedNative(event.deltaAmount, instrument?.currency ?: "CNY")
-            else -> "--"
+          event.deltaQuantity != null ->
+              if (isCash) signedCashQuantity(event.deltaQuantity, unit)
+              else signedQuantity(event.deltaQuantity, unit)
+          event.deltaAmount != null ->
+              if (isCash) signedCashNative(event.deltaAmount, instrument?.currency ?: "CNY")
+              else signedNative(event.deltaAmount, instrument?.currency ?: "CNY")
+          else -> "--"
         }
+      }
     }
-}
 
-private fun eventSecondaryAmount(
-    data: PortfolioData,
-    event: Event,
-): Pair<String, Color>? = when (event) {
-    is TransferEvent -> {
+private fun eventSecondaryAmount(data: PortfolioData, event: Event): Pair<String, Color>? =
+    when (event) {
+      is TransferEvent -> {
         val parts = buildList {
-            if (event.lossAmount.signum() != 0) {
-                add(unsignedNative(event.lossAmount.toMoneyAmount(), event.lossCurrency))
-            }
-            val feeAmount = event.feeAmount
-            val feeCurrency = event.feeCurrency
-            if (feeAmount != null && feeAmount.signum() != 0 && feeCurrency != null) {
-                add(unsignedNative(feeAmount.toMoneyAmount(), feeCurrency))
-            }
+          if (event.lossAmount.signum() != 0) {
+            add(unsignedNative(event.lossAmount.toMoneyAmount(), event.lossCurrency))
+          }
+          val feeAmount = event.feeAmount
+          val feeCurrency = event.feeCurrency
+          if (feeAmount != null && feeAmount.signum() != 0 && feeCurrency != null) {
+            add(unsignedNative(feeAmount.toMoneyAmount(), feeCurrency))
+          }
         }
         if (parts.isEmpty()) {
-            null
+          null
         } else {
-            "手续费/损耗 ${parts.joinToString(" · ")}" to FolioMuted
+          "手续费/损耗 ${parts.joinToString(" · ")}" to FolioMuted
         }
+      }
+
+      else -> null
     }
 
-    else -> null
-}
-
 private fun dayLabel(date: LocalDate): String {
-    val today = LocalDate.now()
-    val base = when {
+  val today = LocalDate.now()
+  val base =
+      when {
         date == today -> "今天 · ${date.monthValue}月${date.dayOfMonth}日"
         date == today.minusDays(1) -> "昨天 · ${date.monthValue}月${date.dayOfMonth}日"
         date.year == today.year -> "${date.monthValue}月${date.dayOfMonth}日"
         else -> "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
-    }
-    val weekday = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.CHINA)
-    return "$base · $weekday"
+      }
+  val weekday = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.CHINA)
+  return "$base · $weekday"
 }
 
 internal fun shortPosition(data: PortfolioData, ref: PositionRef): String {
-    val institution = data.institutions.firstOrNull { it.id == ref.institutionId }?.name
-        ?: ref.institutionId
-    val instrument = data.instrument(ref.instrumentId)
-    val code = instrument?.code ?: ref.instrumentId
-    return "$institution $code"
+  val institution =
+      data.institutions.firstOrNull { it.id == ref.institutionId }?.name ?: ref.institutionId
+  val instrument = data.instrument(ref.instrumentId)
+  val code = instrument?.code ?: ref.instrumentId
+  return "$institution $code"
 }
 
 internal fun signedNative(value: BigDecimal, currency: String): String =
@@ -682,7 +658,8 @@ internal fun signedNative(value: BigDecimal, currency: String): String =
 
 /** Signed display for fee/loss: "-" for negatives, no "+" for positives. */
 internal fun unsignedNative(value: BigDecimal, currency: String): String =
-    if (value.signum() < 0) "-" + formatNative(value.abs(), currency) else formatNative(value, currency)
+    if (value.signum() < 0) "-" + formatNative(value.abs(), currency)
+    else formatNative(value, currency)
 
 internal fun signedQuantity(value: BigDecimal, unit: String): String =
     (if (value.signum() < 0) "-" else "+") + formatQuantity(value.abs()) + " " + unit
@@ -694,15 +671,16 @@ internal fun signedCashNative(value: BigDecimal, currency: String): String =
     (if (value.signum() < 0) "-" else "+") + formatCashNative(value.abs(), currency)
 
 internal fun linkedIdsToRemove(data: PortfolioData, event: Event): Set<String> {
-    val ids = mutableSetOf(event.id)
-    when (event) {
-        is TransferEvent -> data.events
+  val ids = mutableSetOf(event.id)
+  when (event) {
+    is TransferEvent ->
+        data.events
             .filterIsInstance<ExpenseEvent>()
             .filter { it.linkedTransferId == event.id }
             .forEach { ids += it.id }
 
-        is IncomeEvent -> event.linkedEventId?.let { ids += it }
-        else -> Unit
-    }
-    return ids
+    is IncomeEvent -> event.linkedEventId?.let { ids += it }
+    else -> Unit
+  }
+  return ids
 }

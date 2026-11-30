@@ -157,16 +157,6 @@ const Fmt = (() => {
     return formatScaled(rounded, 2);
   }
 
-  function plain(value, digits) {
-    const n = num(value);
-    if (n === null) return '--';
-    if (digits === undefined) {
-      const t = exact(n);
-      return t !== null ? t : fmt2.format(n);
-    }
-    return n.toFixed(digits);
-  }
-
   function percent(fraction, digits = 1) {
     const n = num(fraction);
     if (n === null) return '--';
@@ -276,7 +266,7 @@ const Fmt = (() => {
   }
 
   return {
-    num, cny, cny2, cnyCompact, plain, percent, pctPoints, quantity, quantity2,
+    num, cny, cny2, cnyCompact, percent, pctPoints, quantity, quantity2,
     native, native2, signedNative, mul, add, sum, money, bytes, datePart, timePart,
     timestamp, nowLocal, datetimeLocal, dateLabel,
   };

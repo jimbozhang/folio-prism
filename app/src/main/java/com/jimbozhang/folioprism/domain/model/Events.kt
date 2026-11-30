@@ -8,17 +8,16 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 sealed class Event {
-    abstract val id: String
-    abstract val date: String
+  abstract val id: String
+  abstract val date: String
 
-    /**
-     * Legacy: when the row was recorded, not when the event happened. The
-     * ledger only cares about [date], so it is no longer written; the
-     * property stays so files written by older versions still decode, and it
-     * disappears from the file on the next save.
-     */
-    abstract val createdAt: String
-    abstract val note: String
+  /**
+   * Legacy: when the row was recorded, not when the event happened. The ledger only cares about
+   * [date], so it is no longer written; the property stays so files written by older versions still
+   * decode, and it disappears from the file on the next save.
+   */
+  abstract val createdAt: String
+  abstract val note: String
 }
 
 @Serializable
@@ -35,10 +34,11 @@ data class TransferEvent(
     @Serializable(with = BigDecimalAsStringSerializer::class) val fromPrice: BigDecimal? = null,
     @Serializable(with = BigDecimalAsStringSerializer::class) val toPrice: BigDecimal? = null,
     /**
-     * Embedded fee/loss in [lossCurrency]. Positive = cost, negative = gain.
-     * A separate cash fee is stored in [feeAmount] and is not included here.
+     * Embedded fee/loss in [lossCurrency]. Positive = cost, negative = gain. A separate cash fee is
+     * stored in [feeAmount] and is not included here.
      */
-    @Serializable(with = BigDecimalAsStringSerializer::class) val lossAmount: BigDecimal = BigDecimal.ZERO,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val lossAmount: BigDecimal = BigDecimal.ZERO,
     val lossCurrency: String = "CNY",
     /** Cash account that pays the fee, only when the fee is not embedded in the transfer values. */
     val feePosition: PositionRef? = null,
@@ -48,8 +48,8 @@ data class TransferEvent(
 
 @Serializable
 enum class IncomeKind {
-    @SerialName("dividend") DIVIDEND,
-    @SerialName("interest") INTEREST,
+  @SerialName("dividend") DIVIDEND,
+  @SerialName("interest") INTEREST,
 }
 
 @Serializable
@@ -85,14 +85,14 @@ data class ExpenseEvent(
 
 @Serializable
 enum class ExternalDirection {
-    @SerialName("in") IN,
-    @SerialName("out") OUT,
+  @SerialName("in") IN,
+  @SerialName("out") OUT,
 }
 
 @Serializable
 enum class ExternalClassification {
-    @SerialName("capital") CAPITAL,
-    @SerialName("consumption") CONSUMPTION,
+  @SerialName("capital") CAPITAL,
+  @SerialName("consumption") CONSUMPTION,
 }
 
 @Serializable
@@ -138,14 +138,15 @@ data class AdjustmentEvent(
 ) : Event()
 
 /**
- * Clears the legacy [Event.createdAt] so the whole file, not only edited
- * events, loses the field on the next save.
+ * Clears the legacy [Event.createdAt] so the whole file, not only edited events, loses the field on
+ * the next save.
  */
-fun Event.withoutLegacyCreatedAt(): Event = when (this) {
-    is TransferEvent -> copy(createdAt = "")
-    is IncomeEvent -> copy(createdAt = "")
-    is ExpenseEvent -> copy(createdAt = "")
-    is ExternalEvent -> copy(createdAt = "")
-    is OpeningEvent -> copy(createdAt = "")
-    is AdjustmentEvent -> copy(createdAt = "")
-}
+fun Event.withoutLegacyCreatedAt(): Event =
+    when (this) {
+      is TransferEvent -> copy(createdAt = "")
+      is IncomeEvent -> copy(createdAt = "")
+      is ExpenseEvent -> copy(createdAt = "")
+      is ExternalEvent -> copy(createdAt = "")
+      is OpeningEvent -> copy(createdAt = "")
+      is AdjustmentEvent -> copy(createdAt = "")
+    }

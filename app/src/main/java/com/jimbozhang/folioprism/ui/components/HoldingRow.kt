@@ -34,38 +34,42 @@ fun HoldingRow(
     key: PositionKey,
     quantity: BigDecimal,
 ) {
-    val instrument = data.instrument(key.instrumentId) ?: return
-    val institutionName = data.institutions.firstOrNull { it.id == key.institutionId }?.name
-        ?: key.institutionId
-    val quotePrice = quotes.quotes[instrument.id]?.price ?: instrument.quote.manualPrice
-    val price = if (instrument.kind == InstrumentKind.QUOTED && quotePrice != null) {
+  val instrument = data.instrument(key.instrumentId) ?: return
+  val institutionName =
+      data.institutions.firstOrNull { it.id == key.institutionId }?.name ?: key.institutionId
+  val quotePrice = quotes.quotes[instrument.id]?.price ?: instrument.quote.manualPrice
+  val price =
+      if (instrument.kind == InstrumentKind.QUOTED && quotePrice != null) {
         if (Valuation.isGold(instrument)) quotePrice.add(data.goldPremium(key.institutionId))
         else quotePrice
-    } else {
+      } else {
         null
-    }
-    val isCash = instrument.kind == InstrumentKind.CASH
-    val nativeValue = when {
+      }
+  val isCash = instrument.kind == InstrumentKind.CASH
+  val nativeValue =
+      when {
         isCash -> quantity
         price != null -> {
-            val raw = quantity.multiply(price)
-            // A CNY-denominated market value is a CNY amount: round to the fen.
-            if (instrument.currency.uppercase() in setOf("CNY", "CNH")) raw.toCnyAmount() else raw
+          val raw = quantity.multiply(price)
+          // A CNY-denominated market value is a CNY amount: round to the fen.
+          if (instrument.currency.uppercase() in setOf("CNY", "CNH")) raw.toCnyAmount() else raw
         }
         else -> null
-    }
-    val valueText = if (nativeValue == null) {
+      }
+  val valueText =
+      if (nativeValue == null) {
         "--"
-    } else if (isCash) {
+      } else if (isCash) {
         formatCashNative(nativeValue, instrument.currency)
-    } else {
+      } else {
         formatNative(nativeValue, instrument.currency)
-    }
+      }
 
-    // Cash and gold rows lead with the institution; other kinds lead with the instrument.
-    val isGold = Valuation.isGold(instrument)
-    val titleText = if (isCash || isGold) institutionName else "${instrument.code} ${instrument.name}"
-    val detailText = when {
+  // Cash and gold rows lead with the institution; other kinds lead with the instrument.
+  val isGold = Valuation.isGold(instrument)
+  val titleText = if (isCash || isGold) institutionName else "${instrument.code} ${instrument.name}"
+  val detailText =
+      when {
         isCash ->
             "${instrument.code} ${instrument.name} ${formatCashNumber(quantity)} ${instrument.unit}"
         isGold ->
@@ -74,36 +78,33 @@ fun HoldingRow(
         else ->
             "$institutionName · ${formatQuantity(quantity)} ${instrument.unit}" +
                 (price?.let { " × " + formatNative(it, instrument.currency) } ?: "")
-    }
+      }
 
-    Column(modifier = Modifier.padding(vertical = 9.dp)) {
-        Text(
-            text = titleText,
-            style = MaterialTheme.typography.bodyMedium,
-            color = FolioInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(3.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = detailText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
+  Column(modifier = Modifier.padding(vertical = 9.dp)) {
+    Text(
+        text = titleText,
+        style = MaterialTheme.typography.bodyMedium,
+        color = FolioInk,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Spacer(modifier = Modifier.height(3.dp))
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+          text = detailText,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+          text = valueText,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+      )
     }
+  }
 }

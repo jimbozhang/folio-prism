@@ -18,39 +18,44 @@ class PortfolioRepository(
     private val backupDir: File,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val _data = MutableStateFlow<PortfolioData?>(null)
-    val data: StateFlow<PortfolioData?> = _data.asStateFlow()
+  private val _data = MutableStateFlow<PortfolioData?>(null)
+  val data: StateFlow<PortfolioData?> = _data.asStateFlow()
 
-    suspend fun load(): PortfolioData = withContext(dispatcher) {
+  suspend fun load(): PortfolioData =
+      withContext(dispatcher) {
         dataFile.parentFile?.mkdirs()
-        val loaded = if (dataFile.exists()) {
-            PortfolioJson.load(dataFile)
-        } else {
-            DefaultData.empty().also { PortfolioJson.saveAtomic(dataFile, it) }
-        }
+        val loaded =
+            if (dataFile.exists()) {
+              PortfolioJson.load(dataFile)
+            } else {
+              DefaultData.empty().also { PortfolioJson.saveAtomic(dataFile, it) }
+            }
         _data.value = loaded
         loaded
-    }
+      }
 
-    suspend fun save(data: PortfolioData): PortfolioData = withContext(dispatcher) {
-        val updated = data.copy(
-            meta = data.meta.copy(updatedAt = OffsetDateTime.now().toString()),
-            // The file is rewritten in full on every save, so the stored ledger
-            // can always be kept in chronological order. Calculations sort
-            // independently, so this is purely for the raw file's readability.
-            events = data.events.sortedWith(eventComparator()),
-        )
-        BackupManager(backupDir).backupBeforeWrite(
-            file = dataFile,
-            retainCount = updated.settings.backup.retainCount,
-        )
+  suspend fun save(data: PortfolioData): PortfolioData =
+      withContext(dispatcher) {
+        val updated =
+            data.copy(
+                meta = data.meta.copy(updatedAt = OffsetDateTime.now().toString()),
+                // The file is rewritten in full on every save, so the stored ledger
+                // can always be kept in chronological order. Calculations sort
+                // independently, so this is purely for the raw file's readability.
+                events = data.events.sortedWith(eventComparator()),
+            )
+        BackupManager(backupDir)
+            .backupBeforeWrite(
+                file = dataFile,
+                retainCount = updated.settings.backup.retainCount,
+            )
         PortfolioJson.saveAtomic(dataFile, updated)
         _data.value = updated
         updated
-    }
+      }
 
-    suspend fun update(transform: (PortfolioData) -> PortfolioData): PortfolioData {
-        val current = _data.value ?: load()
-        return save(transform(current))
-    }
+  suspend fun update(transform: (PortfolioData) -> PortfolioData): PortfolioData {
+    val current = _data.value ?: load()
+    return save(transform(current))
+  }
 }

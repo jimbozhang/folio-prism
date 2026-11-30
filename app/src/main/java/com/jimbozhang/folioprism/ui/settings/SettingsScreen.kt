@@ -34,8 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.jimbozhang.folioprism.data.web.WebDataUiState
 import com.jimbozhang.folioprism.data.web.WebDataService
+import com.jimbozhang.folioprism.data.web.WebDataUiState
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.platform.storage.StoragePaths
@@ -45,11 +45,11 @@ import com.jimbozhang.folioprism.ui.theme.FolioGold
 import com.jimbozhang.folioprism.ui.theme.FolioGreen
 
 private enum class SettingsPage {
-    MAIN,
-    INSTITUTIONS,
-    INSTRUMENTS,
-    CATEGORIES,
-    GOLD,
+  MAIN,
+  INSTITUTIONS,
+  INSTRUMENTS,
+  CATEGORIES,
+  GOLD,
 }
 
 @Composable
@@ -59,196 +59,180 @@ fun SettingsScreen(
     onLookupInstrumentName: (Instrument, (String?) -> Unit) -> Unit,
     contentPadding: PaddingValues,
 ) {
-    var page by remember { mutableStateOf(SettingsPage.MAIN) }
+  var page by remember { mutableStateOf(SettingsPage.MAIN) }
 
-    BackHandler(enabled = page != SettingsPage.MAIN) {
-        page = SettingsPage.MAIN
-    }
-    if (page == SettingsPage.INSTITUTIONS) {
-        InstitutionManagementScreen(
-            data = data,
-            onBack = { page = SettingsPage.MAIN },
-            onUpdateData = onUpdateData,
+  BackHandler(enabled = page != SettingsPage.MAIN) { page = SettingsPage.MAIN }
+  if (page == SettingsPage.INSTITUTIONS) {
+    InstitutionManagementScreen(
+        data = data,
+        onBack = { page = SettingsPage.MAIN },
+        onUpdateData = onUpdateData,
+    )
+    return
+  }
+  if (page == SettingsPage.INSTRUMENTS) {
+    InstrumentManagementScreen(
+        data = data,
+        onBack = { page = SettingsPage.MAIN },
+        onUpdateData = onUpdateData,
+        onLookupName = onLookupInstrumentName,
+    )
+    return
+  }
+  if (page == SettingsPage.CATEGORIES) {
+    CategoryManagementScreen(
+        data = data,
+        onBack = { page = SettingsPage.MAIN },
+        onUpdateData = onUpdateData,
+    )
+    return
+  }
+  if (page == SettingsPage.GOLD) {
+    GoldManagementScreen(
+        data = data,
+        onBack = { page = SettingsPage.MAIN },
+        onUpdateData = onUpdateData,
+    )
+    return
+  }
+
+  LazyColumn(
+      modifier = Modifier.fillMaxSize(),
+      contentPadding =
+          PaddingValues(
+              start = 16.dp,
+              end = 16.dp,
+              top = contentPadding.calculateTopPadding() + 16.dp,
+              bottom = contentPadding.calculateBottomPadding() + 16.dp,
+          ),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    item { Text(text = "设置", style = MaterialTheme.typography.headlineSmall) }
+
+    item {
+      SettingsCard("数据") {
+        Text(
+            text = StoragePaths.dataDir().absolutePath,
+            style = MaterialTheme.typography.bodySmall,
         )
-        return
-    }
-    if (page == SettingsPage.INSTRUMENTS) {
-        InstrumentManagementScreen(
-            data = data,
-            onBack = { page = SettingsPage.MAIN },
-            onUpdateData = onUpdateData,
-            onLookupName = onLookupInstrumentName,
+        Text(
+            text =
+                "机构 ${data.institutions.size} · 标的 ${data.instruments.size} · 事件 ${data.events.size}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        return
-    }
-    if (page == SettingsPage.CATEGORIES) {
-        CategoryManagementScreen(
-            data = data,
-            onBack = { page = SettingsPage.MAIN },
-            onUpdateData = onUpdateData,
+        Text(
+            text = "备份保留 ${data.settings.backup.retainCount} 份",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        return
+      }
     }
-    if (page == SettingsPage.GOLD) {
-        GoldManagementScreen(
-            data = data,
-            onBack = { page = SettingsPage.MAIN },
-            onUpdateData = onUpdateData,
+
+    item { WebDataCard() }
+
+    item {
+      SettingsCard("管理") {
+        ManagementLinkRow(
+            icon = Icons.Outlined.AccountBalance,
+            accent = FolioGold,
+            title = "机构",
+            trailing = "${data.institutions.size} 个",
+            onClick = { page = SettingsPage.INSTITUTIONS },
         )
-        return
+        HorizontalDivider(color = FolioDivider)
+        ManagementLinkRow(
+            icon = Icons.AutoMirrored.Outlined.ShowChart,
+            accent = FolioBlue,
+            title = "标的",
+            trailing = "${data.instruments.size} 个",
+            onClick = { page = SettingsPage.INSTRUMENTS },
+        )
+        HorizontalDivider(color = FolioDivider)
+        ManagementLinkRow(
+            icon = Icons.Outlined.PieChart,
+            accent = FolioGreen,
+            title = "类别与再平衡",
+            trailing = "${data.settings.categories.size} 个",
+            onClick = { page = SettingsPage.CATEGORIES },
+        )
+        HorizontalDivider(color = FolioDivider)
+        ManagementLinkRow(
+            icon = Icons.Outlined.Diamond,
+            accent = FolioGold,
+            title = "黄金价格修正",
+            trailing = data.settings.gold.defaultSource,
+            onClick = { page = SettingsPage.GOLD },
+        )
+      }
     }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = contentPadding.calculateTopPadding() + 16.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Text(
-                text = "设置",
-                style = MaterialTheme.typography.headlineSmall,
-            )
-        }
-
-        item {
-            SettingsCard("数据") {
-                Text(
-                    text = StoragePaths.dataDir().absolutePath,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = "机构 ${data.institutions.size} · 标的 ${data.instruments.size} · 事件 ${data.events.size}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "备份保留 ${data.settings.backup.retainCount} 份",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        item {
-            WebDataCard()
-        }
-
-        item {
-            SettingsCard("管理") {
-                ManagementLinkRow(
-                    icon = Icons.Outlined.AccountBalance,
-                    accent = FolioGold,
-                    title = "机构",
-                    trailing = "${data.institutions.size} 个",
-                    onClick = { page = SettingsPage.INSTITUTIONS },
-                )
-                HorizontalDivider(color = FolioDivider)
-                ManagementLinkRow(
-                    icon = Icons.AutoMirrored.Outlined.ShowChart,
-                    accent = FolioBlue,
-                    title = "标的",
-                    trailing = "${data.instruments.size} 个",
-                    onClick = { page = SettingsPage.INSTRUMENTS },
-                )
-                HorizontalDivider(color = FolioDivider)
-                ManagementLinkRow(
-                    icon = Icons.Outlined.PieChart,
-                    accent = FolioGreen,
-                    title = "类别与再平衡",
-                    trailing = "${data.settings.categories.size} 个",
-                    onClick = { page = SettingsPage.CATEGORIES },
-                )
-                HorizontalDivider(color = FolioDivider)
-                ManagementLinkRow(
-                    icon = Icons.Outlined.Diamond,
-                    accent = FolioGold,
-                    title = "黄金价格修正",
-                    trailing = data.settings.gold.defaultSource,
-                    onClick = { page = SettingsPage.GOLD },
-                )
-            }
-        }
-    }
+  }
 }
 
 @Composable
-private fun SettingsCard(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall)
-            Spacer(modifier = Modifier.height(4.dp))
-            content()
-        }
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+  Card(
+      modifier = Modifier.fillMaxWidth(),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(modifier = Modifier.padding(14.dp)) {
+      Text(text = title, style = MaterialTheme.typography.titleSmall)
+      Spacer(modifier = Modifier.height(4.dp))
+      content()
     }
+  }
 }
 
 @Composable
 private fun WebDataCard() {
-    val context = LocalContext.current
-    val webState = WebDataService.state.collectAsState().value
-    val active = webState is WebDataUiState.Running || webState is WebDataUiState.Starting
-    SettingsCard("局域网数据服务") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "在电脑浏览器中查看图表、编辑流水",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "手机与电脑需在同一局域网",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = active,
-                onCheckedChange = { on ->
-                    if (on) WebDataService.start(context) else WebDataService.stop(context)
-                },
-            )
-        }
-        if (active) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "服务运行期间请勿在手机端编辑数据；网页端的修改需重启 app 后才能在手机上显示。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        when (val s = webState) {
-            is WebDataUiState.Running -> {
-                Spacer(modifier = Modifier.height(8.dp))
-                SelectionContainer {
-                    Text(
-                        text = s.url,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            }
-            is WebDataUiState.Failed -> {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = s.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            else -> Unit
-        }
+  val context = LocalContext.current
+  val webState = WebDataService.state.collectAsState().value
+  val active = webState is WebDataUiState.Running || webState is WebDataUiState.Starting
+  SettingsCard("局域网数据服务") {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "在电脑浏览器中查看图表、编辑流水", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = "手机与电脑需在同一局域网",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Switch(
+          checked = active,
+          onCheckedChange = { on ->
+            if (on) WebDataService.start(context) else WebDataService.stop(context)
+          },
+      )
     }
+    if (active) {
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+          text = "服务运行期间请勿在手机端编辑数据；网页端的修改需重启 app 后才能在手机上显示。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+      )
+    }
+    when (val s = webState) {
+      is WebDataUiState.Running -> {
+        Spacer(modifier = Modifier.height(8.dp))
+        SelectionContainer {
+          Text(
+              text = s.url,
+              style = MaterialTheme.typography.bodySmall,
+              fontFamily = FontFamily.Monospace,
+          )
+        }
+      }
+      is WebDataUiState.Failed -> {
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = s.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+      }
+      else -> Unit
+    }
+  }
 }

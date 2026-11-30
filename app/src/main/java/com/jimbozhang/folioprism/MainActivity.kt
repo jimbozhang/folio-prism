@@ -17,46 +17,43 @@ import com.jimbozhang.folioprism.ui.theme.FolioPrismTheme
 
 class MainActivity : ComponentActivity() {
 
-    private val storageGranted = mutableStateOf(false)
+  private val storageGranted = mutableStateOf(false)
 
-    private val legacyPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {
+  private val legacyPermissionLauncher =
+      registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         storageGranted.value = StoragePaths.hasStorageAccess(this)
         if (storageGranted.value) StoragePaths.ensureDirs()
-    }
+      }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        storageGranted.value = StoragePaths.hasStorageAccess(this)
-        if (storageGranted.value) StoragePaths.ensureDirs()
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    storageGranted.value = StoragePaths.hasStorageAccess(this)
+    if (storageGranted.value) StoragePaths.ensureDirs()
 
-        setContent {
-            FolioPrismTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    if (storageGranted.value) {
-                        FolioPrismApp()
-                    } else {
-                        PermissionScreen(
-                            onRequestAccess = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    StoragePaths.openStorageSettings(this)
-                                } else {
-                                    legacyPermissionLauncher.launch(
-                                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                                    )
-                                }
-                            },
-                        )
-                    }
+    setContent {
+      FolioPrismTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+          if (storageGranted.value) {
+            FolioPrismApp()
+          } else {
+            PermissionScreen(
+                onRequestAccess = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    StoragePaths.openStorageSettings(this)
+                  } else {
+                    legacyPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                  }
                 }
-            }
+            )
+          }
         }
+      }
     }
+  }
 
-    override fun onResume() {
-        super.onResume()
-        storageGranted.value = StoragePaths.hasStorageAccess(this)
-        if (storageGranted.value) StoragePaths.ensureDirs()
-    }
+  override fun onResume() {
+    super.onResume()
+    storageGranted.value = StoragePaths.hasStorageAccess(this)
+    if (storageGranted.value) StoragePaths.ensureDirs()
+  }
 }

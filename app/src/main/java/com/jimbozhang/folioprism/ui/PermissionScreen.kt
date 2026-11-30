@@ -21,35 +21,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun PermissionScreen(
-    onRequestAccess: () -> Unit,
-) {
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
+fun PermissionScreen(onRequestAccess: () -> Unit) {
+  Surface(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier =
+            Modifier.fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "需要存储权限",
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "数据固定保存在 Documents/folio-prism/ 目录，" +
-                    "需要「所有文件访问」权限。",
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(onClick = onRequestAccess) {
-                Text("打开系统授权页")
-            }
-        }
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Text(text = "需要存储权限", style = MaterialTheme.typography.headlineSmall)
+      Spacer(modifier = Modifier.height(12.dp))
+      Text(
+          text = "数据固定保存在 Documents/folio-prism/ 目录，" + "需要「所有文件访问」权限。",
+          style = MaterialTheme.typography.bodyMedium,
+          textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(24.dp))
+      Button(onClick = onRequestAccess) { Text("打开系统授权页") }
     }
+  }
 }

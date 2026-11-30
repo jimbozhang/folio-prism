@@ -12,11 +12,11 @@ data class Quote(
 )
 
 enum class QuoteFailureKind {
-    PRICE,
-    FX,
-    GOLD,
-    MANUAL_PRICE_MISSING,
-    UNKNOWN_SOURCE,
+  PRICE,
+  FX,
+  GOLD,
+  MANUAL_PRICE_MISSING,
+  UNKNOWN_SOURCE,
 }
 
 data class QuoteFailure(

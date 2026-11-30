@@ -4,9 +4,9 @@ import com.jimbozhang.folioprism.data.json.DefaultData
 import com.jimbozhang.folioprism.domain.calc.EventValues
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
+import com.jimbozhang.folioprism.domain.model.Institution
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
-import com.jimbozhang.folioprism.domain.model.Institution
 import com.jimbozhang.folioprism.domain.model.Meta
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
@@ -33,49 +33,49 @@ fun cashInstrument(
     id: String,
     currency: String,
     categoryId: String = CategoryIds.CASH,
-): Instrument = Instrument(
-    id = id,
-    categoryId = categoryId,
-    code = currency,
-    name = "$currency cash",
-    currency = currency,
-    unit = "元",
-    kind = InstrumentKind.CASH,
-    quote = QuoteConfig(mode = QuoteMode.NONE, source = "none"),
-)
+): Instrument =
+    Instrument(
+        id = id,
+        categoryId = categoryId,
+        code = currency,
+        name = "$currency cash",
+        currency = currency,
+        unit = "元",
+        kind = InstrumentKind.CASH,
+        quote = QuoteConfig(mode = QuoteMode.NONE, source = "none"),
+    )
 
 fun quotedInstrument(
     id: String,
     categoryId: String,
     currency: String = "CNY",
     code: String = id,
-): Instrument = Instrument(
-    id = id,
-    categoryId = categoryId,
-    code = code,
-    name = id,
-    currency = currency,
-    unit = "份",
-    kind = InstrumentKind.QUOTED,
-)
+): Instrument =
+    Instrument(
+        id = id,
+        categoryId = categoryId,
+        code = code,
+        name = id,
+        currency = currency,
+        unit = "份",
+        kind = InstrumentKind.QUOTED,
+    )
 
 fun ref(institutionId: String, instrumentId: String): PositionRef =
     PositionRef(institutionId, instrumentId)
 
 fun portfolio(
-    institutions: List<Institution> = listOf(
-        Institution(INST_A, "A"),
-        Institution(INST_B, "B"),
-    ),
+    institutions: List<Institution> = listOf(Institution(INST_A, "A"), Institution(INST_B, "B")),
     instruments: List<Instrument> = emptyList(),
     events: List<Event> = emptyList(),
-): PortfolioData = PortfolioData(
-    meta = Meta(createdAt = DATE1, updatedAt = DATE1),
-    settings = DefaultData.empty(DATE1).settings,
-    institutions = institutions,
-    instruments = instruments,
-    events = events,
-)
+): PortfolioData =
+    PortfolioData(
+        meta = Meta(createdAt = DATE1, updatedAt = DATE1),
+        settings = DefaultData.empty(DATE1).settings,
+        institutions = institutions,
+        instruments = instruments,
+        events = events,
+    )
 
 fun opening(
     position: PositionRef,
@@ -83,13 +83,14 @@ fun opening(
     amount: String? = null,
     price: String? = null,
     date: String = DATE1,
-): OpeningEvent = OpeningEvent(
-    position = position,
-    date = date,
-    quantity = quantity?.let(::bd),
-    amount = amount?.let(::bd),
-    price = price?.let(::bd),
-)
+): OpeningEvent =
+    OpeningEvent(
+        position = position,
+        date = date,
+        quantity = quantity?.let(::bd),
+        amount = amount?.let(::bd),
+        price = price?.let(::bd),
+    )
 
 fun transfer(
     from: PositionRef,
@@ -102,28 +103,29 @@ fun transfer(
     lossCurrency: String = "CNY",
     date: String = DATE1,
 ): TransferEvent {
-    val values = EventValues.transferValues(
-        fromQuantity = bd(fromQuantity),
-        toQuantity = bd(toQuantity),
-        fromPrice = fromPrice?.let(::bd),
-        toPrice = toPrice?.let(::bd),
-    )
-    return TransferEvent(
-        from = from,
-        to = to,
-        fromQuantity = bd(fromQuantity),
-        toQuantity = bd(toQuantity),
-        fromPrice = fromPrice?.let(::bd),
-        toPrice = toPrice?.let(::bd),
-        lossAmount = loss?.let(::bd) ?: values.fromNative.subtract(values.toNative),
-        lossCurrency = lossCurrency,
-        date = date,
-    )
+  val values =
+      EventValues.transferValues(
+          fromQuantity = bd(fromQuantity),
+          toQuantity = bd(toQuantity),
+          fromPrice = fromPrice?.let(::bd),
+          toPrice = toPrice?.let(::bd),
+      )
+  return TransferEvent(
+      from = from,
+      to = to,
+      fromQuantity = bd(fromQuantity),
+      toQuantity = bd(toQuantity),
+      fromPrice = fromPrice?.let(::bd),
+      toPrice = toPrice?.let(::bd),
+      lossAmount = loss?.let(::bd) ?: values.fromNative.subtract(values.toNative),
+      lossCurrency = lossCurrency,
+      date = date,
+  )
 }
 
 fun assertDecimal(expected: String, actual: BigDecimal?) {
-    val value = actual ?: throw AssertionError("Expected $expected but was null")
-    if (bd(expected).compareTo(value) != 0) {
-        throw AssertionError("Expected $expected but was ${value.toPlainString()}")
-    }
+  val value = actual ?: throw AssertionError("Expected $expected but was null")
+  if (bd(expected).compareTo(value) != 0) {
+    throw AssertionError("Expected $expected but was ${value.toPlainString()}")
+  }
 }
