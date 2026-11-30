@@ -301,6 +301,10 @@ function allocationCard(categories, options) {
  * `options.hideAxis` omits the floating threshold columns; the simulation
  * tab uses it when values sit far outside the band and the columns would
  * collide, and prints the thresholds as rows instead.
+ * `options.window` overrides the computed track window (the simulation tab
+ * freezes it while dragging so the marker tracks the pointer exactly), and
+ * `options.onScrub(share, window)` turns the track into a draggable bar that
+ * reports the share under the pointer; `options.onScrubEnd()` fires on release.
  */
 function categoryRangeViz(category, options) {
   const opts = options || {};
@@ -308,7 +312,7 @@ function categoryRangeViz(category, options) {
   const minShare = numOr(category.minPct, 0) / 100;
   const maxShare = numOr(category.maxPct, 0) / 100;
   const targetShare = numOr(category.targetPct, 0) / 100;
-  const window = rangeWindow(share, minShare, maxShare);
+  const window = opts.window || rangeWindow(share, minShare, maxShare);
   const position = function (value) { return window.position(value); };
 
   const viz = el('div', 'range-viz');
@@ -347,6 +351,7 @@ function categoryRangeViz(category, options) {
   const marker = el('div', 'range-marker ' + (category.inRange ? 'in' : 'out'));
   marker.style.left = position(share) + '%';
   track.appendChild(marker);
+  if (opts.onScrub) bindScrub(track, window, opts);
   viz.appendChild(track);
 
   if (!opts.hideAxis) {
@@ -370,6 +375,37 @@ function categoryRangeViz(category, options) {
   ends.appendChild(el('span', null, Math.round(window.max * 100) + '%'));
   viz.appendChild(ends);
   return viz;
+}
+
+/**
+ * Turns a range track into a draggable bar. The window and the track rect are
+ * captured on pointerdown: the window stays frozen for the whole drag so the
+ * marker follows the pointer one-to-one, and pointermove/up listen on the
+ * document so re-renders during the drag cannot tear down the interaction.
+ */
+function bindScrub(track, window, opts) {
+  track.classList.add('scrubbable');
+  track.addEventListener('pointerdown', function (event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const shareAt = function (clientX) {
+      const fraction = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return window.min + fraction * (window.max - window.min);
+    };
+    opts.onScrub(shareAt(event.clientX), window);
+    const move = function (e) { opts.onScrub(shareAt(e.clientX)); };
+    const stop = function () {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', stop);
+      document.removeEventListener('pointercancel', stop);
+      if (opts.onScrubEnd) opts.onScrubEnd();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', stop);
+    document.addEventListener('pointercancel', stop);
+  });
 }
 
 function numOr(value, fallback) {

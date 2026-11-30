@@ -66,6 +66,8 @@ var SimModel = (function () {
           color: category.color,
           specialRule: category.specialRule,
           valueCny: category.value,
+          /** Share denominator; dragging a bar needs it to invert share -> value. */
+          base: total,
           share: ratio(category.value, total),
           targetPct: 0,
           minPct: 0,
@@ -103,6 +105,8 @@ var SimModel = (function () {
         color: category.color,
         specialRule: category.specialRule,
         valueCny: category.value,
+        /** Share denominator; dragging a bar needs it to invert share -> value. */
+        base: base,
         share: share,
         targetPct: category.targetPct,
         minPct: category.minPct,

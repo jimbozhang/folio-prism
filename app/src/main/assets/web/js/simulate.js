@@ -1,19 +1,16 @@
-/* 模拟计算：以当前各类资产金额为初始值，拖动滑块或直接输入金额，实时重算
- * 各类别的最低/目标/最高金额与占比。只在本页计算，不写回任何数据。 */
+/* 模拟计算：以当前各类资产金额为初始值，拖动分类卡范围条上的圆圈或直接
+ * 输入金额，实时重算各类别的最低/目标/最高金额与占比。只在本页计算，
+ * 不写回任何数据。 */
 const SimulateView = (() => {
   const amountFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
   const MAX_AMOUNT = 1e12;
-  // Slider half-window as a fraction of the initial total assets. A smaller
-  // window means the same mouse movement changes the amount more slowly.
-  const SPEEDS = [
-    { key: 'slow', label: '慢', factor: 0.01 },
-    { key: 'medium', label: '中', factor: 0.05 },
-    { key: 'fast', label: '快', factor: 0.20 },
-  ];
 
   let sim = null;
   let refs = null;
   let allocHost = null;
+  // Active marker drag: the frozen track window plus the residual
+  // (base - value) that inverts a share back into an amount.
+  let drag = null;
 
   /** Copies the current snapshot amounts into an editable simulation state. */
   function ensureState(state) {
@@ -40,7 +37,6 @@ const SimulateView = (() => {
       categories: categories,
       values: values,
       initialTotal: total,
-      speed: 'medium',
     };
     return state.simulate;
   }
@@ -48,6 +44,7 @@ const SimulateView = (() => {
   function render(root, state) {
     sim = ensureState(state);
     refs = {};
+    drag = null;
 
     const page = el('div', 'page');
     if (state.overview.hasMissingPrices) {
@@ -72,25 +69,15 @@ const SimulateView = (() => {
   function toolbar() {
     const bar = el('div', 'sim-toolbar');
     bar.appendChild(el('div', 'hint',
-      '以当前金额为初始值。滑块在初始金额附近微调，大额调整可直接输入；' +
+      '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
       '模拟只在本页计算，不会保存。'));
 
-    const speed = el('label', 'sim-speed');
-    speed.appendChild(el('span', 'label', '滑块速度'));
-    const select = el('select', 'select');
-    SPEEDS.forEach(function (option) {
-      const item = el('option', null,
-        option.label + '（±' + moneyText(speedHalf(option.factor)) + '）');
-      item.value = option.key;
-      select.appendChild(item);
-    });
-    select.value = sim.speed;
-    select.addEventListener('change', function () {
-      sim.speed = select.value;
-      refresh();
-    });
-    speed.appendChild(select);
-    bar.appendChild(speed);
+    const resetAll = el('button', 'btn ghost sim-reset-all', '全部还原');
+    resetAll.type = 'button';
+    resetAll.title = '所有类别恢复为当前金额';
+    resetAll.addEventListener('click', resetAllValues);
+    bar.appendChild(resetAll);
+    refs.allReset = resetAll;
     return bar;
   }
 
@@ -121,20 +108,6 @@ const SimulateView = (() => {
     amountBox.appendChild(input);
     control.appendChild(amountBox);
 
-    const sliderBox = el('div', 'sim-slider-box');
-    const slider = el('input', 'sim-slider');
-    slider.type = 'range';
-    slider.step = 'any';
-    slider.setAttribute('aria-label', category.name + '金额滑块');
-    const sliderEnds = el('div', 'sim-slider-range');
-    const rangeMin = el('span');
-    const rangeMax = el('span');
-    sliderEnds.appendChild(rangeMin);
-    sliderEnds.appendChild(rangeMax);
-    sliderBox.appendChild(slider);
-    sliderBox.appendChild(sliderEnds);
-    control.appendChild(sliderBox);
-
     const reset = el('button', 'btn ghost sim-reset', '重置');
     reset.type = 'button';
     reset.title = '恢复为当前金额';
@@ -144,6 +117,10 @@ const SimulateView = (() => {
     control.appendChild(reset);
     body.appendChild(control);
 
+    // Scenario P&L against the current (initial) amount; hidden until changed.
+    const delta = el('div', 'sim-delta hidden');
+    body.appendChild(delta);
+
     const result = el('div', 'sim-result');
     body.appendChild(result);
     cardEl.appendChild(body);
@@ -151,20 +128,15 @@ const SimulateView = (() => {
     refs[category.id] = {
       share: share,
       input: input,
-      slider: slider,
-      rangeMin: rangeMin,
-      rangeMax: rangeMax,
       reset: reset,
+      delta: delta,
       result: result,
     };
-    bind(category, input, slider);
+    bind(category, input);
     return cardEl;
   }
 
-  function bind(category, input, slider) {
-    slider.addEventListener('input', function () {
-      setValue(category.id, Number(slider.value));
-    });
+  function bind(category, input) {
     input.addEventListener('focus', function () {
       input.value = plainAmount(sim.values[category.id]);
     });
@@ -188,6 +160,15 @@ const SimulateView = (() => {
     refresh();
   }
 
+  /** Restores every category to its initial amount. */
+  function resetAllValues() {
+    if (!sim) return;
+    sim.categories.forEach(function (category) {
+      sim.values[category.id] = category.initial;
+    });
+    refresh();
+  }
+
   /** Recomputes the whole simulation and syncs every card in place. */
   function refresh() {
     if (!sim) return;
@@ -202,6 +183,11 @@ const SimulateView = (() => {
       renderResult(ref, rows[category.id]);
       syncControls(category, ref);
     });
+    if (refs.allReset) {
+      refs.allReset.disabled = sim.categories.every(function (category) {
+        return Math.abs(sim.values[category.id] - category.initial) < 0.005;
+      });
+    }
   }
 
   /** Same card as the overview allocation bars, retitled and without navigation. */
@@ -224,7 +210,18 @@ const SimulateView = (() => {
       return;
     }
 
-    ref.result.appendChild(categoryRangeViz(row, { hideAxis: true }));
+    // The range bar doubles as the slider: dragging its marker moves the
+    // amount live. The window is frozen for the drag so the marker tracks
+    // the pointer exactly.
+    ref.result.appendChild(categoryRangeViz(row, {
+      hideAxis: true,
+      window: drag && drag.id === row.id ? drag.window : undefined,
+      onScrub: function (share, windowAtStart) {
+        if (windowAtStart) startDrag(row, windowAtStart);
+        scrubTo(row, share);
+      },
+      onScrubEnd: endDrag,
+    }));
 
     const table = el('div', 'sim-thresholds');
     table.appendChild(thresholdRow('最低',
@@ -253,42 +250,62 @@ const SimulateView = (() => {
     return signedCny(value);
   }
 
+  /** Freezes the track window and the share denominator for one drag. */
+  function startDrag(row, windowAtStart) {
+    const value = numOr(sim.values[row.id], 0);
+    drag = {
+      id: row.id,
+      window: windowAtStart,
+      residual: Math.max(0, numOr(row.base, 0) - value),
+    };
+  }
+
+  /**
+   * Maps the share under the pointer back to an amount. The share's
+   * denominator moves with the value itself, so the inverse is
+   * value = share * (base - value) / (1 - share): the rendered share then
+   * lands exactly on the pointer.
+   */
+  function scrubTo(row, share) {
+    if (!drag || drag.id !== row.id || drag.residual <= 0) return;
+    const s = Math.max(0, Math.min(0.9999, share));
+    setValue(row.id, s * drag.residual / (1 - s));
+  }
+
+  function endDrag() {
+    if (!drag) return;
+    drag = null;
+    refresh();
+  }
+
   function syncControls(category, ref) {
     const value = sim.values[category.id];
-    const bounds = sliderBounds(category);
-    ref.slider.min = String(bounds.min);
-    ref.slider.max = String(bounds.max);
-    ref.slider.value = String(Math.min(Math.max(value, bounds.min), bounds.max));
-    ref.rangeMin.textContent = moneyText(bounds.min);
-    ref.rangeMax.textContent = moneyText(bounds.max);
     if (document.activeElement !== ref.input) {
       ref.input.value = displayAmount(value);
     }
     ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
+    syncDelta(category, ref, value);
   }
 
   /**
-   * The slider spans a small window centered on the category's initial amount.
-   * A typed amount outside that window widens it so the thumb still matches
-   * the amount; resetting restores the centered window.
+   * Scenario P&L against the current real amount: the difference and its
+   * percentage, colored red for a gain and green for a loss like the app.
+   * The percentage is skipped when there is no current amount to divide by.
    */
-  function sliderBounds(category) {
-    const value = sim.values[category.id];
-    const half = speedHalf(speedFactor());
-    return {
-      min: Math.max(0, Math.min(category.initial - half, value)),
-      max: Math.max(category.initial + half, value),
-    };
-  }
-
-  /** Amount covered on each side of the slider; floored so empty data stays usable. */
-  function speedHalf(factor) {
-    return Math.max(sim.initialTotal * factor, 1000);
-  }
-
-  function speedFactor() {
-    const speed = SPEEDS.find(function (option) { return option.key === sim.speed; });
-    return (speed || SPEEDS[1]).factor;
+  function syncDelta(category, ref, value) {
+    const diff = value - category.initial;
+    if (Math.abs(diff) < 0.005) {
+      ref.delta.textContent = '';
+      ref.delta.className = 'sim-delta hidden';
+      return;
+    }
+    const sign = diff > 0 ? '+' : '-';
+    const amount = sign + '¥' + amountFmt.format(Math.abs(diff));
+    const percent = category.initial > 0
+      ? '（' + sign + Fmt.percent(Math.abs(diff) / category.initial, 1) + '）'
+      : '';
+    ref.delta.textContent = '较当前 ' + amount + percent;
+    ref.delta.className = 'sim-delta ' + (diff > 0 ? 'gain' : 'loss');
   }
 
   function signedCny(value) {
