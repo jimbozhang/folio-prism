@@ -37,8 +37,15 @@ const SimulateView = (() => {
       categories: categories,
       values: values,
       initialTotal: total,
+      rebalance: false,
     };
     return state.simulate;
+  }
+
+  /** The category that absorbs flows in rebalance mode, if it exists. */
+  function cashCategory() {
+    if (!sim) return null;
+    return sim.categories.find(function (category) { return category.id === 'cash'; }) || null;
   }
 
   function render(root, state) {
@@ -68,9 +75,17 @@ const SimulateView = (() => {
 
   function toolbar() {
     const bar = el('div', 'sim-toolbar');
-    bar.appendChild(el('div', 'hint',
-      '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
-      '模拟只在本页计算，不会保存。'));
+    const hint = el('div', 'hint');
+    bar.appendChild(hint);
+    refs.hint = hint;
+
+    const rebalance = el('button', 'btn ghost sim-rebalance-toggle', '调仓模式');
+    rebalance.type = 'button';
+    rebalance.title = '其他类别增减时现金反向变动，总金额保持不变';
+    rebalance.hidden = !cashCategory();
+    rebalance.addEventListener('click', toggleRebalance);
+    bar.appendChild(rebalance);
+    refs.rebalanceToggle = rebalance;
 
     const resetAll = el('button', 'btn ghost sim-reset-all', '全部还原');
     resetAll.type = 'button';
@@ -79,6 +94,26 @@ const SimulateView = (() => {
     bar.appendChild(resetAll);
     refs.allReset = resetAll;
     return bar;
+  }
+
+  /**
+   * Enters or leaves rebalance mode. Entering snaps cash so the total goes
+   * back to the initial amount (cash cannot go negative, so an existing
+   * overspend parks it at zero).
+   */
+  function toggleRebalance() {
+    if (!sim) return;
+    const cash = cashCategory();
+    if (!cash) return;
+    sim.rebalance = !sim.rebalance;
+    if (sim.rebalance) {
+      const others = sim.categories.reduce(function (sum, category) {
+        return category.id === cash.id ? sum : sum + sim.values[category.id];
+      }, 0);
+      sim.values[cash.id] =
+        Math.max(0, Math.round((sim.initialTotal - others) * 100) / 100);
+    }
+    refresh();
   }
 
   function card(category) {
@@ -155,8 +190,35 @@ const SimulateView = (() => {
 
   function setValue(id, value) {
     if (!sim || !Number.isFinite(value)) return;
+    if (sim.rebalance && cashCategory() && !isCashCategory(id)) {
+      applyRebalancedChange(id, value);
+      return;
+    }
     const clamped = Math.min(Math.max(value, 0), MAX_AMOUNT);
     sim.values[id] = Math.round(clamped * 100) / 100;
+    refresh();
+  }
+
+  function isCashCategory(id) {
+    const cash = cashCategory();
+    return !!cash && cash.id === id;
+  }
+
+  /**
+   * Rebalance mode: setting a non-cash category moves the same delta into or
+   * out of cash, so the total stays at the initial amount. Spending more cash
+   * than available caps the category instead of letting cash go negative.
+   */
+  function applyRebalancedChange(id, target) {
+    const cash = cashCategory();
+    if (!cash) return;
+    const current = sim.values[id];
+    let value = Math.max(0, target);
+    if (value > current) value = Math.min(value, current + sim.values[cash.id]);
+    value = Math.round(Math.min(value, MAX_AMOUNT) * 100) / 100;
+    const delta = value - current;
+    sim.values[id] = value;
+    sim.values[cash.id] = Math.round((sim.values[cash.id] - delta) * 100) / 100;
     refresh();
   }
 
@@ -188,6 +250,22 @@ const SimulateView = (() => {
         return Math.abs(sim.values[category.id] - category.initial) < 0.005;
       });
     }
+    syncToolbar();
+  }
+
+  function syncToolbar() {
+    if (!sim || !refs) return;
+    if (refs.hint) {
+      refs.hint.textContent = sim.rebalance
+        ? '调仓模式：调整其他类别时现金自动反向增减，总金额保持不变；现金金额只读。'
+        : '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
+          '模拟只在本页计算，不会保存。';
+    }
+    if (refs.rebalanceToggle) {
+      const on = !!sim.rebalance;
+      refs.rebalanceToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+      refs.rebalanceToggle.classList.toggle('active', on);
+    }
   }
 
   /** Same card as the overview allocation bars, retitled and without navigation. */
@@ -212,15 +290,19 @@ const SimulateView = (() => {
 
     // The range bar doubles as the slider: dragging its marker moves the
     // amount live. The window is frozen for the drag so the marker tracks
-    // the pointer exactly.
+    // the pointer exactly. Cash is not draggable in rebalance mode: it is
+    // the balancing bucket and follows the other categories.
+    const scrubEnabled = !(sim.rebalance && isCashCategory(row.id));
     ref.result.appendChild(categoryRangeViz(row, {
       hideAxis: true,
       window: drag && drag.id === row.id ? drag.window : undefined,
-      onScrub: function (share, windowAtStart) {
-        if (windowAtStart) startDrag(row, windowAtStart);
-        scrubTo(row, share);
-      },
-      onScrubEnd: endDrag,
+      onScrub: scrubEnabled
+        ? function (share, windowAtStart) {
+          if (windowAtStart) startDrag(row, windowAtStart);
+          scrubTo(row, share);
+        }
+        : undefined,
+      onScrubEnd: scrubEnabled ? endDrag : undefined,
     }));
 
     const table = el('div', 'sim-thresholds');
@@ -250,25 +332,44 @@ const SimulateView = (() => {
     return signedCny(value);
   }
 
-  /** Freezes the track window and the share denominator for one drag. */
+  /** Freezes the track window, the share denominator and the cash anchor for one drag. */
   function startDrag(row, windowAtStart) {
     const value = numOr(sim.values[row.id], 0);
+    const cash = cashCategory();
     drag = {
       id: row.id,
       window: windowAtStart,
       residual: Math.max(0, numOr(row.base, 0) - value),
+      base: numOr(row.base, 0),
+      startValue: value,
+      startCash: cash ? numOr(sim.values[cash.id], 0) : 0,
+      rebalance: !!sim.rebalance,
     };
   }
 
   /**
-   * Maps the share under the pointer back to an amount. The share's
+   * Maps the share under the pointer back to an amount. Normally the share's
    * denominator moves with the value itself, so the inverse is
    * value = share * (base - value) / (1 - share): the rendered share then
-   * lands exactly on the pointer.
+   * lands exactly on the pointer. In rebalance mode the total is held
+   * constant, so the denominator is fixed and the mapping is linear,
+   * value = share * base; the delta flows out of or into cash.
    */
   function scrubTo(row, share) {
-    if (!drag || drag.id !== row.id || drag.residual <= 0) return;
+    if (!drag || drag.id !== row.id) return;
     const s = Math.max(0, Math.min(0.9999, share));
+    if (drag.rebalance) {
+      const cash = cashCategory();
+      if (!cash) return;
+      let value = Math.min(s * drag.base, drag.startValue + drag.startCash);
+      value = Math.round(Math.max(0, value) * 100) / 100;
+      sim.values[row.id] = value;
+      sim.values[cash.id] =
+        Math.round((drag.startCash - (value - drag.startValue)) * 100) / 100;
+      refresh();
+      return;
+    }
+    if (drag.residual <= 0) return;
     setValue(row.id, s * drag.residual / (1 - s));
   }
 
@@ -280,10 +381,14 @@ const SimulateView = (() => {
 
   function syncControls(category, ref) {
     const value = sim.values[category.id];
+    const locked = sim.rebalance && isCashCategory(category.id);
     if (document.activeElement !== ref.input) {
       ref.input.value = displayAmount(value);
     }
-    ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
+    // In rebalance mode cash follows the other categories, so it is not an input.
+    ref.input.readOnly = locked;
+    ref.input.title = locked ? '调仓模式下现金自动平衡' : '';
+    ref.reset.disabled = locked || Math.abs(value - category.initial) < 0.005;
     syncDelta(category, ref, value);
   }
 
