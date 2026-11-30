@@ -379,7 +379,7 @@ const SimulateView = (() => {
 
   /**
    * Scenario P&L against the current real amount: the difference and its
-   * percentage, colored red for a gain and green for a loss like the app.
+   * percentage, colored green for a gain and red for a loss, like the app.
    * The percentage is skipped when there is no current amount to divide by.
    */
   function syncDelta(category, ref, value) {

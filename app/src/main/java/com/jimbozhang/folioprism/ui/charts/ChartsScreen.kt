@@ -830,7 +830,7 @@ private fun LazyListScope.flowsContent(
         BigValueHeader(
             label = "区间净投入",
             value = formatCashCny(net),
-            color = if (net.signum() < 0) FolioGreen else FolioInk,
+            color = FolioInk,
         )
     }
     item {
@@ -1523,7 +1523,7 @@ private fun RebalanceFlowRow(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
-    val color = pnlColor(net)
+    val color = FolioInk
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1847,10 +1847,11 @@ private fun HistorySummary(
     } else {
         "流入 ${formatCny(inflow)} · 流出 ${formatCny(outflow)}"
     }
+    // Green for gains/up, coral for losses/down.
     val marketColor = when {
         marketPnl == null || marketPnl.signum() == 0 -> FolioInk
-        marketPnl.signum() > 0 -> FolioCoral
-        else -> FolioGreen
+        marketPnl.signum() > 0 -> FolioGreen
+        else -> FolioCoral
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2544,7 +2545,7 @@ private fun FlowRowItem(
             Text(
                 text = formatCashCny(net),
                 style = MaterialTheme.typography.titleSmall,
-                color = if (net.signum() < 0) FolioGreen else FolioInk,
+                color = FolioInk,
             )
             Spacer(modifier = Modifier.width(6.dp))
             Icon(
@@ -2837,10 +2838,11 @@ private fun EmptyBlock(text: String) {
     }
 }
 
+// Green for gains/up, coral for losses/down.
 private fun pnlColor(pnl: BigDecimal?): Color = when {
     pnl == null -> FolioMuted
-    pnl.signum() > 0 -> FolioCoral
-    pnl.signum() < 0 -> FolioGreen
+    pnl.signum() > 0 -> FolioGreen
+    pnl.signum() < 0 -> FolioCoral
     else -> FolioMuted
 }
 
