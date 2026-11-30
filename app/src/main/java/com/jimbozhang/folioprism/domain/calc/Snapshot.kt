@@ -57,7 +57,7 @@ data class PortfolioSnapshot(
     val hasMissingPrices: Boolean,
     /** Value of categories marked `specialRule = "satellite"`. */
     val satelliteValueCny: BigDecimal = BigDecimal.ZERO,
-    /** Total assets minus satellite: the base for the seven strategy categories. */
+    /** Total assets minus satellite; the non-dividend base is this minus the dividend. */
     val strategyValueCny: BigDecimal = totalValueCny,
     /** Strategy assets minus dividend: the base for the six non-dividend categories. */
     val strategyPortfolioValueCny: BigDecimal = portfolioValueCny,
@@ -114,8 +114,9 @@ object SnapshotCalculator {
             dividendValue = dividendValue.add(categoryValues[categoryId] ?: BigDecimal.ZERO)
         }
 
-        // Satellite classes count in total assets but are not part of the
-        // rebalancing strategy, so every target base excludes their value.
+        // Satellite classes count in total assets and therefore in the
+        // dividend base, but they stay outside the non-dividend base and have
+        // no targets of their own.
         val satelliteCategoryIds = data.settings.categories
             .filter { it.specialRule == SATELLITE_RULE }
             .map { it.id }
@@ -136,7 +137,6 @@ object SnapshotCalculator {
                     positions = positions,
                     valueCny = categoryValues[category.id] ?: BigDecimal.ZERO,
                     totalValue = total,
-                    strategyValue = strategyValue,
                     portfolioValue = portfolioValue,
                     incomplete = incompleteCategories.contains(category.id),
                 )
@@ -167,7 +167,6 @@ object SnapshotCalculator {
         positions: Map<PositionKey, BigDecimal>,
         valueCny: BigDecimal,
         totalValue: BigDecimal,
-        strategyValue: BigDecimal,
         portfolioValue: BigDecimal,
         incomplete: Boolean,
     ): CategorySnapshot {
@@ -190,8 +189,10 @@ object SnapshotCalculator {
             )
         }
 
+        // The dividend is measured against total assets, satellite included;
+        // the other categories split the non-dividend base, which excludes it.
         val isDividend = category.specialRule == "dividend"
-        val base = if (isDividend) strategyValue else portfolioValue
+        val base = if (isDividend) totalValue else portfolioValue
         val share = ratio(valueCny, base)
         val targetShare = fraction(category.targetPct)
         val minShare = fraction(category.minPct)
@@ -230,10 +231,10 @@ object SnapshotCalculator {
             incomplete = incomplete,
             goldMinPriceCnyPerGram = goldPriceThresholds?.first,
             goldMaxPriceCnyPerGram = goldPriceThresholds?.second,
-            visualShare = ratio(valueCny, strategyValue),
-            visualTarget = ratio(targetShare.multiply(base), strategyValue),
-            visualMin = ratio(minShare.multiply(base), strategyValue),
-            visualMax = ratio(maxShare.multiply(base), strategyValue),
+            visualShare = ratio(valueCny, totalValue),
+            visualTarget = ratio(targetShare.multiply(base), totalValue),
+            visualMin = ratio(minShare.multiply(base), totalValue),
+            visualMax = ratio(maxShare.multiply(base), totalValue),
         )
     }
 
@@ -296,9 +297,10 @@ object SnapshotCalculator {
 
     /**
      * Shared scale of the overview chart: the largest total-value-based
-     * actual or target share across all categories, floored at 10%, grown by
-     * 15% headroom and capped at 100%. All rows of the chart share this
-     * single scale so bar lengths are comparable across categories.
+     * actual or target share across all non-satellite categories, floored at
+     * 10%, grown by 15% headroom and capped at 100%. All rows share this
+     * single scale so bar lengths are comparable; the satellite row is drawn
+     * with the same scale but does not drive it.
      */
     fun overviewScale(categories: List<CategorySnapshot>): Float {
         var scale = 0.1f

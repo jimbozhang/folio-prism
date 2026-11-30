@@ -20,7 +20,7 @@
 | JSON | kotlinx.serialization | 纯文本、schemaVersion、BigDecimal 字符串序列化 |
 | 网络 | OkHttp 4.12 | 直接调用公开行情接口；不用 Retrofit 以减少抽象 |
 | 图表 | Compose Canvas / 布局组件 | 折线、柱状、横向条形均自绘；不引入第三方图表库 |
-| Web 工作台 | NanoHTTPD 2.3.1 + 内置静态资源 + Chart.js | 手机内置 HTTP 服务，浏览器访问；静态资源随 APK 打包，不依赖外网 |
+| Web 工作台 | NanoHTTPD 2.3.1 + 内置静态资源 | 手机内置 HTTP 服务，浏览器访问；静态资源随 APK 打包，不依赖外网 |
 | 存储 | 固定目录 `Documents/folio-prism/` 下的单个 JSON 文件 | 不使用 SQLite/Room；数据规模小，纯文本可读、易备份 |
 | 存储权限 | `MANAGE_EXTERNAL_STORAGE` | Android 11+ 直接读写公共 Documents 目录；不提供目录选择 |
 | 依赖注入 | 手工组合根 | App 规模小，不引入 Hilt/Koin |
@@ -57,7 +57,7 @@ app/src/main/java/com/jimbozhang/folioprism/
     theme/
   MainActivity.kt
   FolioPrismApplication.kt
-app/src/main/assets/web/   Web 工作台静态资源（HTML/CSS/JS/Chart.js）
+app/src/main/assets/web/   Web 工作台静态资源（HTML/CSS/JS）
 ```
 
 `domain` 包必须能作为纯 JVM 代码测试；Android 相关能力通过接口注入。
@@ -131,13 +131,13 @@ app/src/main/assets/web/   Web 工作台静态资源（HTML/CSS/JS/Chart.js）
 | color | string | 图表颜色 |
 | targetPct | decimal string | 目标比例（百分数，如 `"32"`）；卫星类别填 `"0"`，不参与计算 |
 | minPct / maxPct | decimal string | 允许区间；卫星类别填 `"0"`，不参与计算 |
-| specialRule | `"dividend"` \| `"satellite"` \| null | 红利类使用策略资产基数；卫星类计入总资产但不参与再平衡；其余为 null |
+| specialRule | `"dividend"` \| `"satellite"` \| null | 红利类使用总资产基数；卫星类计入总资产但不参与再平衡；其余为 null |
 
 卫星类别（`specialRule = "satellite"`，可选、至多一个即可）的语义：
 
 - 市值计入总资产与历史曲线，并出现在类别资产、类别盈亏、机构/币种分布与当前位置表中；
-- 不设置目标/区间，不参与再平衡：七类的目标基数（策略资产 = 总资产 − 卫星）与黄金阈值基数均剔除卫星，调仓建议与调仓统计忽略任何涉及卫星的转账；
-- 首页不进入「资产配置」总览，也不画范围条；仅在七张类别卡片之后显示一张紧凑卡片（名称 + 当前金额 + 占总资产比例 + 可展开持仓）；
+- 不设置目标/区间，不参与再平衡：红利的目标基数为总资产（含卫星）；其余六类（含黄金）的目标基数与黄金阈值基数均为非红利资产 = 总资产 − 卫星 − 红利，同时剔除卫星和红利；调仓建议与调仓统计忽略任何涉及卫星的转账；
+- 首页「资产配置」总览在七类之后追加卫星行（只画填充条与占总资产比例，无区间带/目标线，不参与定标）；卫星不画范围条，仅在七张类别卡片之后显示一张紧凑卡片（名称 + 当前金额 + 占总资产比例 + 可展开持仓）；
 - 卫星资产不写入默认数据：新增/编辑标的时类别下拉始终提供「卫星」，首次保存自动创建类别（也可手工写入 `settings.categories`）。
 
 默认规则（仅当主 JSON 缺失时用于新建文件；JSON 存在时其 `settings.categories` 完全覆盖默认值）：
@@ -382,8 +382,10 @@ valueCNY(position @ t):
 
 ```
 totalValue = Σ valueCNY(all positions)
+satelliteValue = Σ valueCNY(卫星类别持仓)
 dividendValue = Σ valueCNY(positions whose instrument.categoryId == cat_dividend)
-portfolioValue = totalValue - dividendValue
+strategyValue = totalValue - satelliteValue
+portfolioValue = strategyValue - dividendValue
 ```
 
 - 红利：
@@ -400,7 +402,7 @@ portfolioValue = totalValue - dividendValue
   - `visualShare = catValue / totalValue`；
   - `visualTarget = targetPct × catBase / totalValue`，其中 `catBase` 红利为 `totalValue`、其他为 `portfolioValue`；
   - min/max 同理；
-  - 全图共用一条缩放：`scale = min(max(0.1, 所有类别的 max(visualShare, visualTarget)) × 1.15, 1.0)`；min/max 刻度不参与定标；每一行按 `值 ÷ scale` 映射到 [0,1]。
+  - 全图共用一条缩放：`scale = min(max(0.1, 非卫星类别的 max(visualShare, visualTarget)) × 1.15, 1.0)`；min/max 刻度不参与定标；每一行按 `值 ÷ scale` 映射到 [0,1]。
 
 ```
 dynAmount(p, base, catValue) = p * (base - catValue) / (1 - p)   // p 为小数
@@ -901,12 +903,12 @@ Documents/folio-prism/
 - 设置页开关启动前台服务（dataSync 类型）；通知常驻，可从通知停止；服务停止后页面不可访问。
 - 端口从 8420 起尝试到 8430；页面显示 `http://<手机局域网 IP>:<端口>`，取不到局域网地址时回退 `127.0.0.1`。
 - 页面与功能：
-  - 概览：总资产、红利/组合/卫星（有卫星时）、7 类卡片（目标区间条、阈值标注、持仓明细，与 App 同口径，来自 `/api/overview`）；卫星类别只显示紧凑卡片（金额、占总资产比例、持仓），不进资产配置条；
-  - 图表：8 种图表（含调仓统计与分红统计，口径同 App，资产曲线含归因与剔除资金流曲线）+ 区间预设（`/api/chart`、`/api/flows`、`/api/rebalance`、`/api/dividends`）；
+  - 概览：总资产与红利/组合/卫星合并为一张摘要卡；资产配置条覆盖全部类别，卫星排在末尾、只显示占比条（无目标区间）；7 类卡片含目标区间条、阈值标注与持仓明细（与 App 同口径，来自 `/api/overview`）；持仓明细按机构、代码、名称、数量、单价、市值、占比单行展示，外币市值在同一行内附原币金额；
+  - 模拟：以概览的类别金额为初始值，滑块或金额输入实时重算各类别新的目标/最低/最高金额与差值（同一 `dynAmount` 公式；红利以总资产为基数，其余类别以非红利资产（不含卫星）为基数，卫星可调但不设目标区间）；滑块只在初始金额附近的小窗口内移动，速度分慢/中/快三档（窗口为初始总资产的 ±1%/±5%/±20%），大额调整直接输入；每类可单独重置为当前金额；配置条含卫星；复用概览的配置条与范围条，阈值改为三行表格展示以便数值偏离区间时仍可读；纯浏览器计算，不发起写请求；
   - 流水：按类型/机构/标的/关键词筛选（机构与标的须由同一仓位满足，与 App 同规则），新增/编辑/删除 6 类事件（`POST/PUT/DELETE /api/events`），刷新行情（`POST /api/quotes/refresh`）；可追踪一个现金持仓，显示每笔影响它的交易前后余额（按事件时间顺序精确计算）；
   - 数据文件：顶栏「下载数据」以附件形式原样下载 `folio-prism.json`（`GET /api/download`）；「上传数据」仅接受名为 `folio-prism.json` 的文件，服务端用数据文件严格反序列化器校验格式（未知字段即拒绝），通过后才经 `PortfolioRepository` 原子替换手机上的文件（`POST /api/upload`）。
   - APK 升级（D-34）：顶栏「上传APK」以 `PUT /api/apk?name=<文件名>` 发送原始二进制（`Content-Type: application/octet-stream`）；服务端把请求体落为临时文件（二进制安全），`WebPortfolioApi.uploadApk` 校验文件名（拒绝空名、`.`/`..`、含 `/` `\` NUL；须以 `.apk` 结尾，忽略大小写）与内容（非空、前 4 字节为 ZIP 本地文件头 `PK\x03\x04`）后，覆盖写入数据文件同目录（`Documents/folio-prism/`），复用「所有文件访问」权限；响应发出后删除临时文件。
-- 静态资源打包在 `app/src/main/assets/web/`（含 Chart.js），不访问外网；没有鉴权、HTTPS、CORS 校验，只适合可信局域网。
+- 静态资源打包在 `app/src/main/assets/web/`，不访问外网；没有鉴权、HTTPS、CORS 校验，只适合可信局域网。
 - 事件写入复用 `PortfolioRepository`（备份 + 原子写 + 更新 `meta.updatedAt`）；网页端的行情快照只在内存，历史复用 `price-cache.json`。
 - 未读取请求体即拒绝的请求（405/404）：服务端按 `Content-Length` 丢弃剩余请求体后再响应（drain）。否则残留字节会留在 keep-alive 连接上，与下一个请求拼接成非法请求行（表现为 `xGET` 之类的 400）。
 - 已知限制：仓储没有写锁，App 与 Web 同时写事件可能丢失更新；网页修改需重启 App 才能在手机上看到。
@@ -1007,7 +1009,7 @@ adb shell am start -n com.jimbozhang.folioprism/.MainActivity
 | M4 | 首页总资产/7 类卡片/再平衡/自适应范围条/持仓展开/黄金单克价 | 已完成 |
 | M5 | 交易录入/详情/编辑/删除（六类事件）+ 转账自动建议 | 已完成 |
 | M6 | 历史行情适配器 + 缓存/退避 + 7 个图表 + 下拉刷新 | 已完成 |
-| M7 | 局域网 Web 工作台（概览/图表/流水编辑） | 已完成 |
+| M7 | 局域网 Web 工作台（概览/模拟/流水编辑） | 已完成 |
 | M8 | 真实数据录入方案；1 万条事件性能基准 | 未开始 |
 
 ---

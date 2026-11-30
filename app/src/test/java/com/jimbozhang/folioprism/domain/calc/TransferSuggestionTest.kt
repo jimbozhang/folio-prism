@@ -779,7 +779,7 @@ class TransferSuggestionTest {
     }
 
     @Test
-    fun satelliteValueDoesNotDiluteTargetBases() {
+    fun satelliteValueDoesNotDiluteNonDividendTargetBases() {
         val satellite = quotedInstrument("ins_sat", "cat_sat", "CNY", "000005")
         val data = dataWithCategories(
             instruments = listOf(fund, cashCny, satellite),
@@ -806,5 +806,69 @@ class TransferSuggestionTest {
             toInstrumentId = CASH_CNY,
         )
         assertDecimal("250", suggested)
+    }
+
+    @Test
+    fun rebalanceOutDividendUsesTotalIncludingSatellite() {
+        val satellite = quotedInstrument("ins_sat", "cat_sat", "CNY", "000005")
+        val data = dataWithCategories(
+            instruments = listOf(divInstrument, fund, satellite),
+            categories = listOf(
+                category(CategoryIds.DIVIDEND, "30", dividend = true),
+                category(CategoryIds.GROWTH, "50"),
+                category("cat_sat", "0").copy(specialRule = "satellite"),
+            ),
+        )
+        // Dividend 1000 + growth 1000 + satellite 1000: dividend target 30%
+        // of total 3000 -> D = 1000 - 900 = 100 -> 100 / 1000 * 500 = 50.
+        val suggested = TransferSuggestion.suggestRebalanceOutQuantity(
+            data = data,
+            positions = mapOf(
+                PositionKey(INST_A, "ins_dividend") to bd("500"),
+                PositionKey(INST_A, FUND) to bd("500"),
+                PositionKey(INST_A, "ins_sat") to bd("1000"),
+            ),
+            provider = rebalanceProvider(
+                mapOf("ins_dividend" to bd("2"), FUND to bd("2"), "ins_sat" to bd("1")),
+            ),
+            date = LocalDate.of(2026, 1, 1),
+            fromInstitutionId = INST_A,
+            fromInstrumentId = "ins_dividend",
+            toInstrumentId = FUND,
+        )
+        assertDecimal("50", suggested)
+    }
+
+    @Test
+    fun rebalanceInToDividendUsesTotalIncludingSatellite() {
+        val satellite = quotedInstrument("ins_sat", "cat_sat", "CNY", "000005")
+        val data = dataWithCategories(
+            instruments = listOf(divInstrument, fund, satellite),
+            categories = listOf(
+                category(CategoryIds.DIVIDEND, "30", dividend = true),
+                category(CategoryIds.GROWTH, "50"),
+                category("cat_sat", "0").copy(specialRule = "satellite"),
+            ),
+        )
+        // Dividend 500 + growth 1500 + satellite 1000: dividend target 30%
+        // of total 3000 -> D = 900 - 500 = 400 -> 400 / 1500 * 750 = 200.
+        val suggested = TransferSuggestion.suggestRebalanceIn(
+            data = data,
+            positions = mapOf(
+                PositionKey(INST_A, "ins_dividend") to bd("250"),
+                PositionKey(INST_A, FUND) to bd("750"),
+                PositionKey(INST_A, "ins_sat") to bd("1000"),
+            ),
+            provider = rebalanceProvider(
+                mapOf("ins_dividend" to bd("2"), FUND to bd("2"), "ins_sat" to bd("1")),
+            ),
+            date = LocalDate.of(2026, 1, 1),
+            fromInstitutionId = INST_A,
+            fromInstrumentId = FUND,
+            toInstitutionId = INST_A,
+            toInstrumentId = "ins_dividend",
+        )
+        assertDecimal("200", suggested?.fromQuantity)
+        assertDecimal("200", suggested?.toQuantity)
     }
 }

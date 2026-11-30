@@ -55,7 +55,7 @@ class SatelliteSnapshotTest {
     )
 
     @Test
-    fun satelliteCountsInTotalButStaysOutOfTargetBases() {
+    fun satelliteCountsInTotalAndInDividendBase() {
         val snapshot = SnapshotCalculator.build(data(), positions, provider(), date)
 
         // Total assets include the satellite position (10 * 100 HKD * 0.9).
@@ -72,14 +72,59 @@ class SatelliteSnapshotTest {
         assertNull(satellite.gapToTargetCny)
         assertTrue(satellite.inRange)
 
-        // The seven strategy categories are measured against strategy assets.
+        // Non-dividend categories use the portfolio base (total - satellite -
+        // dividend); the cash holds all of it here.
         val cash = snapshot.categories.single { it.category.id == CategoryIds.CASH }
         assertDecimal("1", cash.share)
 
-        // Dividend target is 32% of strategy assets (100), not total assets:
-        // dynAmount(0.32, 100, 0) = 32 * 100 / 68 = 47.06.
+        // The dividend base is total assets (1000), satellite included:
+        // dynAmount(0.32, 1000, 0) = 32 * 1000 / 68 = 470.59.
         val dividend = snapshot.categories.single { it.category.id == CategoryIds.DIVIDEND }
-        assertDecimal("47.06", dividend.targetValueCny)
+        assertDecimal("470.59", dividend.targetValueCny)
+        assertDecimal("0", dividend.share)
+    }
+
+    @Test
+    fun satelliteMovesDividendShareAndRange() {
+        val dividendInstrument = "ins_dividend"
+        val data = data().copy(
+            instruments = data().instruments +
+                quotedInstrument(dividendInstrument, CategoryIds.DIVIDEND, code = "510880"),
+        )
+        val prices = MapPriceProvider(
+            prices = mapOf(hkStock to bd("100"), dividendInstrument to bd("1")),
+            fxRates = mapOf("HKD" to bd("0.9")),
+        )
+        val dividendPositions = positions + (PositionKey(INST_A, dividendInstrument) to bd("200"))
+        val snapshot = SnapshotCalculator.build(data, dividendPositions, prices, date)
+        val dividend = snapshot.categories.single { it.category.id == CategoryIds.DIVIDEND }
+
+        // Total 1200 = dividend 200 + satellite 900 + cash 100.
+        assertDecimal("1200", snapshot.totalValueCny)
+        assertDecimal("0.1666666667", dividend.share)
+        assertDecimal("470.59", dividend.targetValueCny)
+        assertDecimal("404.49", dividend.minValueCny)
+        assertDecimal("543.21", dividend.maxValueCny)
+        assertDecimal("0.32", dividend.visualTarget)
+
+        // Without the satellite the same dividend is 200 of 300 and targets
+        // 32% of 300 instead of 32% of 1200.
+        val noSatellite = SnapshotCalculator.build(
+            data = data.copy(
+                settings = data.settings.copy(
+                    categories = data.settings.categories.filterNot { it.isSatelliteRule() },
+                ),
+                instruments = data.instruments.filterNot { it.id == hkStock },
+            ),
+            positions = dividendPositions - PositionKey(INST_A, hkStock),
+            provider = prices,
+            date = date,
+        )
+        val noSatelliteDividend =
+            noSatellite.categories.single { it.category.id == CategoryIds.DIVIDEND }
+        assertDecimal("300", noSatellite.totalValueCny)
+        assertDecimal("0.6666666667", noSatelliteDividend.share)
+        assertDecimal("47.06", noSatelliteDividend.targetValueCny)
     }
 
     @Test

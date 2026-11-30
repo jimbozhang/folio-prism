@@ -69,11 +69,13 @@ object TransferSuggestion {
      * the transfer, the source category sits on its target share. The out leg's
      * CNY value is D and the receive leg receives the same D.
      *
-     * The source category's denominator reflects this transfer's effect on the
-     * dividend/portfolio split: a non-dividend source is measured against the
-     * portfolio base, which shrinks by D when the destination is a dividend
-     * category, so D solves (V0 - D) / (base - D) = p. In every other case the
-     * base is unchanged and D = V0 - p * base.
+     * The dividend base is total assets (satellite included); the non-dividend
+     * base excludes satellite and the dividend. The source category's
+     * denominator reflects this transfer's effect on that split: a
+     * non-dividend source is measured against the portfolio base, which
+     * shrinks by D when the destination is a dividend category, so D solves
+     * (V0 - D) / (base - D) = p. In every other case the base is unchanged and
+     * D = V0 - p * base.
      *
      * Only helps when the source is currently above target; when it is at or
      * below target the answer is zero. Returns null when the inputs or prices
@@ -109,7 +111,7 @@ object TransferSuggestion {
         if (holdingValue.signum() <= 0) return null
 
         val snapshot = SnapshotCalculator.build(data, positions, provider, date)
-        val totalValue = snapshot.strategyValueCny
+        val totalValue = snapshot.totalValueCny
         val portfolioValue = snapshot.strategyPortfolioValueCny
         val sourceValue = snapshot.categories
             .firstOrNull { it.category.id == fromCategory.id }
@@ -145,9 +147,10 @@ object TransferSuggestion {
      * destination category to its target share. Returns both sides of the
      * trade: the source quantity to send and the receive quantity it buys.
      *
-     * The value moving into a non-dividend destination grows the portfolio
-     * base when the source is a dividend category, so that case solves
-     * (Vc + D) / (P + D) = p. Every other case uses D = p * base - Vc. The
+     * The dividend base is total assets (satellite included). The value moving
+     * into a non-dividend destination grows the portfolio base when the source
+     * is a dividend category, so that case solves (Vc + D) / (P + D) = p.
+     * Every other case uses D = p * base - Vc. The
      * amount is capped at the source holding's value; the result is marked so
      * the UI can say the target cannot be reached with this holding.
      */
@@ -184,7 +187,7 @@ object TransferSuggestion {
         if (holdingValue.signum() <= 0) return null
 
         val snapshot = SnapshotCalculator.build(data, positions, provider, date)
-        val totalValue = snapshot.strategyValueCny
+        val totalValue = snapshot.totalValueCny
         val portfolioValue = snapshot.strategyPortfolioValueCny
         val toValue = snapshot.categories
             .firstOrNull { it.category.id == toCategory.id }

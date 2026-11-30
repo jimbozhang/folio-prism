@@ -37,25 +37,6 @@ const Api = {
     return error;
   },
 
-  chart(type, from, to, categoryId) {
-    let path = '/api/chart?type=' + encodeURIComponent(type) +
-      '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to);
-    if (categoryId) path += '&categoryId=' + encodeURIComponent(categoryId);
-    return this.get(path);
-  },
-
-  flows(from, to) {
-    return this.get('/api/flows?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
-  },
-
-  rebalance(from, to) {
-    return this.get('/api/rebalance?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
-  },
-
-  dividends(from, to) {
-    return this.get('/api/dividends?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
-  },
-
   refreshQuotes() {
     return this.send('POST', '/api/quotes/refresh');
   },

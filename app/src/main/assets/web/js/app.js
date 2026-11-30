@@ -10,7 +10,8 @@ const State = {
     keyword: '',
     trackedPosition: '',
   },
-  charts: { type: 'assets', ranges: {} },
+  // Simulator amounts, fixed at the first render after each data reload.
+  simulate: null,
 };
 
 function el(tag, cls, text) {
@@ -48,7 +49,6 @@ function updateHeader() {
 
 function render() {
   const root = document.getElementById('app');
-  if (window.ChartsView) ChartsView.destroy();
   clearNode(root);
   if (!State.overview || !State.portfolio) {
     root.appendChild(el('div', 'loading', '正在加载…'));
@@ -58,7 +58,7 @@ function render() {
     tab.classList.toggle('active', tab.dataset.view === State.view);
   });
   if (State.view === 'overview') OverviewView.render(root, State);
-  else if (State.view === 'charts') ChartsView.render(root, State);
+  else if (State.view === 'simulate') SimulateView.render(root, State);
   else LedgerView.render(root, State);
 }
 
@@ -66,6 +66,8 @@ async function reload() {
   const results = await Promise.all([Api.portfolio(), Api.overview()]);
   State.portfolio = results[0];
   State.overview = results[1];
+  // Amounts may have moved after a quote refresh or data upload.
+  State.simulate = null;
   updateHeader();
 }
 
