@@ -437,52 +437,74 @@ private fun SummaryCard(snapshot: PortfolioSnapshot) {
       elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
       border = BorderStroke(1.dp, FolioDivider),
   ) {
-    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
-      Text(
-          text = "总资产",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      Spacer(modifier = Modifier.height(2.dp))
-      Text(
-          text = formatCny(snapshot.totalValueCny),
-          style = MaterialTheme.typography.headlineLarge,
-          color = FolioInk,
-      )
-      Spacer(modifier = Modifier.height(14.dp))
-      HorizontalDivider(color = FolioDivider)
-      Spacer(modifier = Modifier.height(12.dp))
-      Row(
-          horizontalArrangement =
-              Arrangement.spacedBy(if (snapshot.satelliteValueCny.signum() > 0) 22.dp else 32.dp)
-      ) {
-        Metric(
-            label = "红利",
-            value = formatCny(snapshot.dividendValueCny),
-            secondary = formatPercent(snapshot.dividendShare),
-        )
-        Metric(
-            label = "组合",
-            value = formatCny(snapshot.portfolioValueCny),
-            secondary = formatPercent(snapshot.portfolioShare),
-        )
+    BoxWithConstraints(modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
+      val density = LocalDensity.current
+      val availablePx = with(density) { maxWidth.toPx() }
+      val measurer = rememberTextMeasurer()
+
+      val metrics = buildList {
+        add(SummaryMetric("红利", snapshot.dividendValueCny, snapshot.dividendShare))
+        add(SummaryMetric("组合", snapshot.portfolioValueCny, snapshot.portfolioShare))
         if (snapshot.satelliteValueCny.signum() > 0) {
-          Metric(
-              label = "卫星",
-              value = formatCny(snapshot.satelliteValueCny),
-              secondary =
-                  formatPercent(
-                      SnapshotCalculator.ratio(
-                          snapshot.satelliteValueCny,
-                          snapshot.totalValueCny,
-                      )
+          add(
+              SummaryMetric(
+                  "卫星",
+                  snapshot.satelliteValueCny,
+                  SnapshotCalculator.ratio(
+                      snapshot.satelliteValueCny,
+                      snapshot.totalValueCny,
                   ),
+              )
           )
+        }
+      }
+      // The exact amounts win while they share one row; once a big total
+      // would push them apart, every amount falls back to 万/亿 compact so
+      // the three stay side by side.
+      val valueStyle = MaterialTheme.typography.titleMedium
+      val spacing = if (metrics.size == 3) 22.dp else 32.dp
+      val exactRowWidth =
+          metrics.map { measurer.measure(formatCny(it.amount), valueStyle).size.width }.sum() +
+              with(density) { spacing.toPx() } * (metrics.size - 1)
+      val compactMetrics = metrics.size > 1 && exactRowWidth > availablePx
+      val totalText = formatCny(snapshot.totalValueCny)
+      val totalCompact =
+          measurer.measure(totalText, MaterialTheme.typography.headlineLarge).size.width >
+              availablePx
+
+      Column {
+        Text(
+            text = "总资产",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = if (totalCompact) formatCnyCompact(snapshot.totalValueCny) else totalText,
+            style = MaterialTheme.typography.headlineLarge,
+            color = FolioInk,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = FolioDivider)
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+          metrics.forEach { metric ->
+            Metric(
+                label = metric.label,
+                value =
+                    if (compactMetrics) formatCnyCompact(metric.amount)
+                    else formatCny(metric.amount),
+                secondary = formatPercent(metric.share),
+            )
+          }
         }
       }
     }
   }
 }
+
+/** One of the summary amounts shown under the total on the home card. */
+private data class SummaryMetric(val label: String, val amount: BigDecimal, val share: BigDecimal)
 
 @Composable
 private fun Metric(label: String, value: String, secondary: String) {

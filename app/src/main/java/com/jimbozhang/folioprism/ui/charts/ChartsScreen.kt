@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,7 +68,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.price.LivePriceProvider
@@ -108,6 +116,7 @@ import com.jimbozhang.folioprism.ui.components.RangeArrowButton
 import com.jimbozhang.folioprism.ui.components.formatCashCny
 import com.jimbozhang.folioprism.ui.components.formatCashNative
 import com.jimbozhang.folioprism.ui.components.formatCny
+import com.jimbozhang.folioprism.ui.components.formatCnyCompact
 import com.jimbozhang.folioprism.ui.components.formatPercent
 import com.jimbozhang.folioprism.ui.components.formatQuantity
 import com.jimbozhang.folioprism.ui.theme.FolioBackground
@@ -123,6 +132,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.roundToInt
 
 private enum class ChartType(
     val label: String,
@@ -294,6 +304,14 @@ fun ChartsScreen(
     // A fresh scroll position per chart (and per selected scope) so a new
     // page never opens halfway down with its first card clipped.
     val listState = remember(chart, assetScopeId) { LazyListState() }
+    // The day under the finger on the assets curve; the page header shows it
+    // while the finger stays down and reverts to the live amount on lift.
+    var chartProbe by remember { mutableStateOf<ChartProbe?>(null) }
+    LaunchedEffect(chart, assetScopeId, range) {
+      if (chartProbe != null) {
+        chartProbe = null
+      }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -310,6 +328,8 @@ fun ChartsScreen(
                 quotes = quotes,
                 positions = positions,
                 categoryId = selectedCategory?.id,
+                probe = chartProbe,
+                onProbe = { chartProbe = it },
                 onRetry = { onLoadHistory(range.from, range.to) },
             )
 
@@ -603,6 +623,8 @@ private fun LazyListScope.assetsContent(
     quotes: QuoteSnapshot,
     positions: Map<PositionKey, BigDecimal>,
     categoryId: String?,
+    probe: ChartProbe?,
+    onProbe: (ChartProbe?) -> Unit,
     onRetry: () -> Unit,
 ) {
   val ready =
@@ -611,16 +633,19 @@ private fun LazyListScope.assetsContent(
       }
 
   // The live amount of this scope heads the page; it never depends on the
-  // selected range.
+  // selected range. While the finger is on the curve, the header instead
+  // shows the date and amount under it.
   val currentCategory = categoryId?.let { id ->
     snapshot.categories.firstOrNull { it.category.id == id }
   }
   item {
     BigValueHeader(
-        label = if (categoryId == null) "当前总资产" else currentCategory?.category?.name ?: "当前金额",
+        label = probe?.dateLabel ?: "当前",
         value =
             formatCny(
-                if (categoryId == null) snapshot.totalValueCny else currentCategory?.valueCny
+                probe?.valueCny
+                    ?: (if (categoryId == null) snapshot.totalValueCny
+                    else currentCategory?.valueCny)
             ),
         color = FolioInk,
     )
@@ -658,6 +683,7 @@ private fun LazyListScope.assetsContent(
             adjustedCurve = adjusted,
             flows = ready.result.dailyFlows,
             categoryId = categoryId,
+            onProbe = onProbe,
         )
       }
     }
@@ -1197,6 +1223,9 @@ private fun ExternalFlowRowItem(
 }
 
 private fun shortDate(date: LocalDate): String = "${date.monthValue}月${date.dayOfMonth}日"
+
+/** The day under the user's finger on a curve: its display label and amount. */
+private data class ChartProbe(val dateLabel: String, val valueCny: BigDecimal)
 
 private fun LazyListScope.rebalanceContent(stats: RebalanceStats, range: DateRange) {
   if (stats.count == 0) {
@@ -1764,7 +1793,8 @@ private fun HistorySummary(
 
 /**
  * The asset curve with its flow markers, plus a toggle between the actual asset curve and the
- * flow-adjusted ("market only") one.
+ * flow-adjusted ("market only") one, the latter being the default view. [onProbe] reports the day
+ * under the user's finger while it touches the curve, and null when it lifts.
  */
 @Composable
 private fun AssetChartSection(
@@ -1772,8 +1802,9 @@ private fun AssetChartSection(
     adjustedCurve: List<DailyPortfolioValue>,
     flows: List<DailyFlow>,
     categoryId: String?,
+    onProbe: (ChartProbe?) -> Unit,
 ) {
-  var marketOnly by rememberSaveable { mutableStateOf(false) }
+  var marketOnly by rememberSaveable { mutableStateOf(true) }
   var showMarkers by rememberSaveable { mutableStateOf(false) }
   val hasAdjusted = adjustedCurve.isNotEmpty()
   val display = if (marketOnly && hasAdjusted) adjustedCurve else curve
@@ -1785,8 +1816,8 @@ private fun AssetChartSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+      ChartModeChip(label = "不含资金流", selected = marketOnly, onClick = { marketOnly = true })
       ChartModeChip(label = "含资金流", selected = !marketOnly, onClick = { marketOnly = false })
-      ChartModeChip(label = "剔除资金流", selected = marketOnly, onClick = { marketOnly = true })
       ChartModeChip(
           label = "资金标记",
           selected = showMarkers,
@@ -1805,7 +1836,7 @@ private fun AssetChartSection(
         )
       }
     }
-    HistoryLineChart(display, flows, categoryId, showMarkers)
+    HistoryLineChart(display, curve, flows, categoryId, showMarkers, onProbe)
   }
 }
 
@@ -1834,12 +1865,52 @@ private fun adjustedReturn(curve: List<DailyPortfolioValue>): BigDecimal? {
   return last.subtract(first).divide(first, 6, RoundingMode.HALF_UP)
 }
 
+/**
+ * Maps a Canvas-local x-position to the day index under it, settling on the nearest day that
+ * actually carries a value. Returns -1 when no day does.
+ */
+private fun probeDayIndex(
+    x: Float,
+    paddingPx: Float,
+    chartWidthPx: Float,
+    curve: List<DailyPortfolioValue>,
+): Int {
+  var index =
+      if (curve.size == 1) {
+        0
+      } else {
+        val stepX = chartWidthPx / (curve.size - 1)
+        ((x - paddingPx) / stepX).roundToInt().coerceIn(0, curve.size - 1)
+      }
+  while (index in curve.indices && curve[index].totalCny == null) {
+    val left = index - 1
+    val right = index + 1
+    val leftOk = left in curve.indices && curve[left].totalCny != null
+    val rightOk = right in curve.indices && curve[right].totalCny != null
+    when {
+      leftOk && rightOk -> index = if (index - left <= right - index) left else right
+      leftOk -> index = left
+      rightOk -> index = right
+      else -> return -1
+    }
+  }
+  return index
+}
+
+/**
+ * [rawCurve] carries the actual daily value behind [curve] when [curve] is the flow-adjusted
+ * ("market only") one; the probe readout reports the amount of the day under the finger, so it
+ * always comes from the actual value — last day included — while the crosshair stays on the
+ * displayed line.
+ */
 @Composable
 private fun HistoryLineChart(
     curve: List<DailyPortfolioValue>,
+    rawCurve: List<DailyPortfolioValue>? = null,
     flows: List<DailyFlow> = emptyList(),
     categoryId: String? = null,
     showMarkers: Boolean = false,
+    onProbe: (ChartProbe?) -> Unit,
 ) {
   val values = curve.mapNotNull { it.totalCny }
   if (values.isEmpty()) {
@@ -1855,6 +1926,30 @@ private fun HistoryLineChart(
   val flat = maxFloat - minFloat <= 0f
   val span = if (flat) 1f else maxFloat - minFloat
   val singlePoint = values.size == 1
+  // The three grid lines carry compact amount labels: the plot's vertical
+  // scale, in a gutter wide enough for the widest label.
+  val measurer = rememberTextMeasurer()
+  val tickStyle = MaterialTheme.typography.labelSmall.copy(color = FolioMuted)
+  val tickLabels =
+      remember(minValue, maxValue) {
+        val mid = minValue.add(maxValue).divide(BigDecimal(2), 2, RoundingMode.HALF_UP)
+        listOf(formatCnyCompact(maxValue), formatCnyCompact(mid), formatCnyCompact(minValue))
+      }
+  val tickLayouts =
+      remember(tickLabels, tickStyle) { tickLabels.map { measurer.measure(it, tickStyle) } }
+  val density = LocalDensity.current
+  val tickGutter =
+      remember(tickLayouts, density) {
+        with(density) { tickLayouts.maxOf { layout -> layout.size.width }.toDp() } + 8.dp
+      }
+  // The day under the user's finger, or null while the finger is lifted.
+  var probeIndex by remember { mutableStateOf<Int?>(null) }
+  val firstPoint = curve.firstOrNull { it.totalCny != null }
+  val lastPoint = curve.lastOrNull { it.totalCny != null }
+  val spansYears = firstPoint?.date?.year != lastPoint?.date?.year
+
+  fun probeLabel(date: LocalDate): String =
+      if (spansYears) "${date.year}年${shortDate(date)}" else shortDate(date)
   // Days with a non-market change: external money gets an arrow, movement
   // between categories gets a neutral diamond.
   // One marker per day with a non-market change. For a single category any
@@ -1898,123 +1993,211 @@ private fun HistoryLineChart(
 
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-      Canvas(modifier = Modifier.fillMaxWidth().height(210.dp)) {
-        val padding = 6.dp.toPx()
-        val chartWidth = size.width - padding * 2
-        val chartHeight = size.height - padding * 2
-        val stepX = if (curve.size > 1) chartWidth / (curve.size - 1) else 0f
-        val bottom = padding + chartHeight
-
-        repeat(3) { index ->
-          val y = padding + chartHeight * (index / 2f)
-          drawLine(
-              color = gridColor,
-              start = Offset(padding, y),
-              end = Offset(padding + chartWidth, y),
-              strokeWidth = 1.dp.toPx(),
-          )
-        }
-
-        if (singlePoint) {
-          val y = padding + chartHeight / 2f
-          drawLine(
-              color = lineColor.copy(alpha = 0.35f),
-              start = Offset(padding, y),
-              end = Offset(padding + chartWidth, y),
-              strokeWidth = 1.dp.toPx(),
-          )
-        }
-
-        val gradient =
-            Brush.verticalGradient(
-                colors = listOf(lineColor.copy(alpha = 0.24f), Color.Transparent),
-                startY = padding,
-                endY = bottom,
-            )
-        val segment = mutableListOf<Offset>()
-
-        fun flushSegment() {
-          if (segment.size >= 2) {
-            val line = Path()
-            line.moveTo(segment.first().x, segment.first().y)
-            segment.drop(1).forEach { point -> line.lineTo(point.x, point.y) }
-            val fill = Path()
-            fill.addPath(line)
-            fill.lineTo(segment.last().x, bottom)
-            fill.lineTo(segment.first().x, bottom)
-            fill.close()
-            drawPath(fill, brush = gradient)
-            drawPath(line, color = lineColor, style = Stroke(width = 2.dp.toPx()))
-          } else if (segment.size == 1) {
-            drawCircle(
-                color = lineColor,
-                radius = 2.dp.toPx(),
-                center = segment.first(),
-            )
+      BoxWithConstraints {
+        // Map a touch x-position to the day under it, settling on the nearest
+        // day that actually carries a value.
+        fun probeAt(x: Float) {
+          // x is Canvas-local; the gutter with the tick labels sits outside it.
+          val paddingPx = with(density) { 6.dp.toPx() }
+          val gutterPx = with(density) { tickGutter.toPx() }
+          val chartWidthPx = with(density) { maxWidth.toPx() } - paddingPx * 2f - gutterPx
+          val index = probeDayIndex(x, paddingPx, chartWidthPx, curve)
+          if (index < 0) {
+            return
           }
-          segment.clear()
+          val point = curve.getOrNull(index) ?: return
+          // The readout is the actual amount on that day, not the value of
+          // whatever line is currently displayed.
+          val value = rawCurve?.getOrNull(index)?.totalCny ?: point.totalCny ?: return
+          if (index != probeIndex) {
+            probeIndex = index
+            onProbe(ChartProbe(probeLabel(point.date), value))
+          }
         }
 
-        curve.forEachIndexed { index, point ->
-          val value = point.totalCny
-          if (value == null) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+          // Compact amount labels for the three grid lines, in the left gutter
+          // and centred on their lines.
+          Column(
+              modifier = Modifier.width(tickGutter).height(210.dp).padding(end = 8.dp),
+              horizontalAlignment = Alignment.End,
+              verticalArrangement = Arrangement.SpaceBetween,
+          ) {
+            tickLabels.forEach { label -> Text(label, style = tickStyle) }
+          }
+          Canvas(
+              modifier =
+                  Modifier.weight(1f).height(210.dp).pointerInput(Unit) {
+                    awaitPointerEventScope {
+                      var activePointer: PointerId? = null
+                      while (true) {
+                        val event = awaitPointerEvent()
+                        for (change in event.changes) {
+                          when {
+                            change.changedToDown() -> {
+                              if (activePointer == null) {
+                                activePointer = change.id
+                                probeAt(change.position.x)
+                              }
+                            }
+
+                            // Up must be handled before positionChanged, which also matches Up.
+                            change.changedToUp() && change.id == activePointer -> {
+                              activePointer = null
+                              probeIndex = null
+                              onProbe(null)
+                            }
+
+                            change.positionChanged() && change.id == activePointer ->
+                                probeAt(change.position.x)
+                          }
+                        }
+                      }
+                    }
+                  }
+          ) {
+            val padding = 6.dp.toPx()
+            val leftEdge = padding
+            val chartWidth = size.width - padding * 2
+            val chartHeight = size.height - padding * 2
+            val stepX = if (curve.size > 1) chartWidth / (curve.size - 1) else 0f
+            val bottom = padding + chartHeight
+
+            repeat(3) { index ->
+              val y = padding + chartHeight * (index / 2f)
+              drawLine(
+                  color = gridColor,
+                  start = Offset(leftEdge, y),
+                  end = Offset(leftEdge + chartWidth, y),
+                  strokeWidth = 1.dp.toPx(),
+              )
+            }
+            if (singlePoint) {
+              val y = padding + chartHeight / 2f
+              drawLine(
+                  color = lineColor.copy(alpha = 0.35f),
+                  start = Offset(leftEdge, y),
+                  end = Offset(leftEdge + chartWidth, y),
+                  strokeWidth = 1.dp.toPx(),
+              )
+            }
+
+            val gradient =
+                Brush.verticalGradient(
+                    colors = listOf(lineColor.copy(alpha = 0.24f), Color.Transparent),
+                    startY = padding,
+                    endY = bottom,
+                )
+            val segment = mutableListOf<Offset>()
+
+            fun flushSegment() {
+              if (segment.size >= 2) {
+                val line = Path()
+                line.moveTo(segment.first().x, segment.first().y)
+                segment.drop(1).forEach { point -> line.lineTo(point.x, point.y) }
+                val fill = Path()
+                fill.addPath(line)
+                fill.lineTo(segment.last().x, bottom)
+                fill.lineTo(segment.first().x, bottom)
+                fill.close()
+                drawPath(fill, brush = gradient)
+                drawPath(line, color = lineColor, style = Stroke(width = 2.dp.toPx()))
+              } else if (segment.size == 1) {
+                drawCircle(
+                    color = lineColor,
+                    radius = 2.dp.toPx(),
+                    center = segment.first(),
+                )
+              }
+              segment.clear()
+            }
+
+            curve.forEachIndexed { index, point ->
+              val value = point.totalCny
+              if (value == null) {
+                flushSegment()
+                return@forEachIndexed
+              }
+              val x =
+                  if (singlePoint) {
+                    leftEdge + chartWidth / 2f
+                  } else {
+                    leftEdge + stepX * index
+                  }
+              val normalized =
+                  if (flat) {
+                    0.5f
+                  } else {
+                    (value.toFloat() - minFloat) / span
+                  }
+              val y = padding + chartHeight * (1f - normalized)
+              segment.add(Offset(x, y))
+            }
             flushSegment()
-            return@forEachIndexed
-          }
-          val x =
-              if (singlePoint) {
-                padding + chartWidth / 2f
-              } else {
-                padding + stepX * index
-              }
-          val normalized =
-              if (flat) {
-                0.5f
-              } else {
-                (value.toFloat() - minFloat) / span
-              }
-          val y = padding + chartHeight * (1f - normalized)
-          segment.add(Offset(x, y))
-        }
-        flushSegment()
 
-        // Flow markers sit on the bottom edge so they never cover the
-        // curve; an up arrow is money in, a down arrow money out.
-        val markerBaseY = bottom - 2.dp.toPx()
-        val arrowHeight = 7.dp.toPx()
-        val arrowHalfWidth = 4.dp.toPx()
-        curve.forEachIndexed { index, point ->
-          val marker = flowMarkers[point.date] ?: return@forEachIndexed
-          val x =
-              if (singlePoint) {
-                padding + chartWidth / 2f
-              } else {
-                padding + stepX * index
+            // A quiet crosshair marks the day under the user's finger while they
+            // trace the curve; it lifts with the finger.
+            probeIndex?.let { index ->
+              val value = curve.getOrNull(index)?.totalCny
+              if (value != null) {
+                val x =
+                    if (singlePoint) {
+                      leftEdge + chartWidth / 2f
+                    } else {
+                      leftEdge + stepX * index
+                    }
+                val normalized = if (flat) 0.5f else (value.toFloat() - minFloat) / span
+                val y = padding + chartHeight * (1f - normalized)
+                drawLine(
+                    color = FolioInk.copy(alpha = 0.3f),
+                    start = Offset(x, padding),
+                    end = Offset(x, bottom),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(x, y))
+                drawCircle(color = lineColor, radius = 2.5.dp.toPx(), center = Offset(x, y))
               }
-          if (marker.signum() > 0) {
-            val path =
-                Path().apply {
-                  moveTo(x, markerBaseY - arrowHeight)
-                  lineTo(x + arrowHalfWidth, markerBaseY)
-                  lineTo(x - arrowHalfWidth, markerBaseY)
-                  close()
-                }
-            drawPath(path, color = FolioGreen)
-          } else {
-            val path =
-                Path().apply {
-                  moveTo(x, markerBaseY)
-                  lineTo(x + arrowHalfWidth, markerBaseY - arrowHeight)
-                  lineTo(x - arrowHalfWidth, markerBaseY - arrowHeight)
-                  close()
-                }
-            drawPath(path, color = FolioCoral)
+            }
+
+            // Flow markers sit on the bottom edge so they never cover the
+            // curve; an up arrow is money in, a down arrow money out.
+            val markerBaseY = bottom - 2.dp.toPx()
+            val arrowHeight = 7.dp.toPx()
+            val arrowHalfWidth = 4.dp.toPx()
+            curve.forEachIndexed { index, point ->
+              val marker = flowMarkers[point.date] ?: return@forEachIndexed
+              val x =
+                  if (singlePoint) {
+                    leftEdge + chartWidth / 2f
+                  } else {
+                    leftEdge + stepX * index
+                  }
+              if (marker.signum() > 0) {
+                val path =
+                    Path().apply {
+                      moveTo(x, markerBaseY - arrowHeight)
+                      lineTo(x + arrowHalfWidth, markerBaseY)
+                      lineTo(x - arrowHalfWidth, markerBaseY)
+                      close()
+                    }
+                drawPath(path, color = FolioGreen)
+              } else {
+                val path =
+                    Path().apply {
+                      moveTo(x, markerBaseY)
+                      lineTo(x + arrowHalfWidth, markerBaseY - arrowHeight)
+                      lineTo(x - arrowHalfWidth, markerBaseY - arrowHeight)
+                      close()
+                    }
+                drawPath(path, color = FolioCoral)
+              }
+            }
           }
         }
       }
       Spacer(modifier = Modifier.height(10.dp))
       Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(start = tickGutter),
           horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
@@ -2024,22 +2207,6 @@ private fun HistoryLineChart(
         )
         Text(
             text = curve.lastOrNull()?.date?.toString() ?: "",
-            style = MaterialTheme.typography.bodySmall,
-            color = FolioMuted,
-        )
-      }
-      Spacer(modifier = Modifier.height(4.dp))
-      Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text(
-            "最低 ${formatCny(minValue)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = FolioMuted,
-        )
-        Text(
-            "最高 ${formatCny(maxValue)}",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
