@@ -1460,7 +1460,8 @@ private fun RebalanceFlowRow(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
-  val color = FolioInk
+  // Net inflow reads green and net outflow reads coral, matching the 类别盈亏 rows.
+  val color = pnlColor(net)
   Row(
       modifier =
           Modifier.fillMaxWidth()
