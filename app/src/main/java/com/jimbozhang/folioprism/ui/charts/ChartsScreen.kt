@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -118,6 +119,7 @@ import com.jimbozhang.folioprism.ui.components.formatCashNative
 import com.jimbozhang.folioprism.ui.components.formatCny
 import com.jimbozhang.folioprism.ui.components.formatCnyCompact
 import com.jimbozhang.folioprism.ui.components.formatPercent
+import com.jimbozhang.folioprism.ui.components.formatPercentSigned
 import com.jimbozhang.folioprism.ui.components.formatQuantity
 import com.jimbozhang.folioprism.ui.theme.FolioBackground
 import com.jimbozhang.folioprism.ui.theme.FolioBlue
@@ -1836,7 +1838,15 @@ private fun AssetChartSection(
         )
       }
     }
-    HistoryLineChart(display, curve, flows, categoryId, showMarkers, onProbe)
+    HistoryLineChart(
+        display,
+        curve,
+        flows,
+        categoryId,
+        showMarkers,
+        percentYAxis = marketOnly && hasAdjusted,
+        onProbe = onProbe,
+    )
   }
 }
 
@@ -1902,6 +1912,10 @@ private fun probeDayIndex(
  * ("market only") one; the probe readout reports the amount of the day under the finger, so it
  * always comes from the actual value — last day included — while the crosshair stays on the
  * displayed line.
+ *
+ * [percentYAxis] swaps the tick labels from amounts to the change relative to the range start: a
+ * flow-adjusted line's absolute level is anchored to the range start, so only that relative change
+ * is meaningful, and the ticks carry it instead.
  */
 @Composable
 private fun HistoryLineChart(
@@ -1910,8 +1924,16 @@ private fun HistoryLineChart(
     flows: List<DailyFlow> = emptyList(),
     categoryId: String? = null,
     showMarkers: Boolean = false,
+    percentYAxis: Boolean = false,
     onProbe: (ChartProbe?) -> Unit,
 ) {
+  // The touch handler below keeps a stable key so a drag is never torn down
+  // mid-gesture; it reads these live references so the scrub readout always
+  // reflects the curve currently on screen (the total portfolio or a single
+  // category) rather than whichever curve happened to be showing when the
+  // handler first started.
+  val liveCurve: List<DailyPortfolioValue> by rememberUpdatedState(curve)
+  val liveRawCurve: List<DailyPortfolioValue>? by rememberUpdatedState(rawCurve)
   val values = curve.mapNotNull { it.totalCny }
   if (values.isEmpty()) {
     EmptyBlock("没有可用的历史价格，暂时无法绘制曲线。")
@@ -1919,6 +1941,8 @@ private fun HistoryLineChart(
   }
   val minValue = values.minOrNull() ?: BigDecimal.ZERO
   val maxValue = values.maxOrNull() ?: BigDecimal.ZERO
+  // Baseline for the percentage axis: the level the displayed line started at.
+  val baseValue = values.firstOrNull()
   val lineColor = FolioGold
   val gridColor = FolioDivider
   val minFloat = minValue.toFloat()
@@ -1931,9 +1955,18 @@ private fun HistoryLineChart(
   val measurer = rememberTextMeasurer()
   val tickStyle = MaterialTheme.typography.labelSmall.copy(color = FolioMuted)
   val tickLabels =
-      remember(minValue, maxValue) {
+      remember(minValue, maxValue, baseValue, percentYAxis) {
         val mid = minValue.add(maxValue).divide(BigDecimal(2), 2, RoundingMode.HALF_UP)
-        listOf(formatCnyCompact(maxValue), formatCnyCompact(mid), formatCnyCompact(minValue))
+        val levels = listOf(maxValue, mid, minValue)
+        if (percentYAxis && baseValue != null && baseValue.signum() > 0) {
+          // The absolute level of the adjusted line is only anchored to the range
+          // start, so the ticks carry its change relative to that start.
+          levels.map {
+            formatPercentSigned(it.subtract(baseValue).divide(baseValue, 6, RoundingMode.HALF_UP))
+          }
+        } else {
+          levels.map { formatCnyCompact(it) }
+        }
       }
   val tickLayouts =
       remember(tickLabels, tickStyle) { tickLabels.map { measurer.measure(it, tickStyle) } }
@@ -2001,14 +2034,14 @@ private fun HistoryLineChart(
           val paddingPx = with(density) { 6.dp.toPx() }
           val gutterPx = with(density) { tickGutter.toPx() }
           val chartWidthPx = with(density) { maxWidth.toPx() } - paddingPx * 2f - gutterPx
-          val index = probeDayIndex(x, paddingPx, chartWidthPx, curve)
+          val index = probeDayIndex(x, paddingPx, chartWidthPx, liveCurve)
           if (index < 0) {
             return
           }
-          val point = curve.getOrNull(index) ?: return
+          val point = liveCurve.getOrNull(index) ?: return
           // The readout is the actual amount on that day, not the value of
           // whatever line is currently displayed.
-          val value = rawCurve?.getOrNull(index)?.totalCny ?: point.totalCny ?: return
+          val value = liveRawCurve?.getOrNull(index)?.totalCny ?: point.totalCny ?: return
           if (index != probeIndex) {
             probeIndex = index
             onProbe(ChartProbe(probeLabel(point.date), value))
@@ -2027,6 +2060,9 @@ private fun HistoryLineChart(
           }
           Canvas(
               modifier =
+                  // Stable key: the block is never torn down mid-drag, and the
+                  // scrub read pulls the live curve, so a scope switch is
+                  // reflected without restarting the gesture.
                   Modifier.weight(1f).height(210.dp).pointerInput(Unit) {
                     awaitPointerEventScope {
                       var activePointer: PointerId? = null

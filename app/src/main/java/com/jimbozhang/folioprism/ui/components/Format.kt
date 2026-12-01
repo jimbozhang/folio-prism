@@ -131,4 +131,18 @@ fun formatPercent(fraction: BigDecimal?): String {
   return fraction.multiply(BigDecimal(100)).setScale(1, RoundingMode.HALF_UP).toPlainString() + "%"
 }
 
+/**
+ * Signed percentage for relative-change readouts: "+2.1%", "-1.1%", "0.0%". Unlike [formatPercent],
+ * gains carry an explicit plus so up and down stay distinguishable on a chart axis.
+ */
+fun formatPercentSigned(fraction: BigDecimal?): String {
+  if (fraction == null) return "--"
+  val pct = fraction.multiply(BigDecimal(100)).setScale(1, RoundingMode.HALF_UP)
+  return when {
+    pct.signum() == 0 -> "0.0%"
+    pct.signum() > 0 -> "+${pct.toPlainString()}%"
+    else -> pct.toPlainString() + "%"
+  }
+}
+
 fun formatQuantity(value: BigDecimal): String = exactText(value)
