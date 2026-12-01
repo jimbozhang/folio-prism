@@ -253,59 +253,40 @@ object TransferSuggestion {
       }
 
   /**
-   * Precedence rule for suggested quantities: a suggestion fills a blank field and keeps updating
-   * while the field still holds the previous suggestion; once the user has typed anything else,
-   * their value wins.
+   * Precedence rule for an auto-filled field (the receive quantity, the fee/loss).
+   *
+   * A blank field takes the suggestion and is marked derived. A field whose content is itself a
+   * previous suggestion (still derived) keeps following it, so live input on the other fields stays
+   * in sync. Any value the user put in the field — typed, or saved with the event — is kept as is
+   * and stops being derived. Without a suggestion, a derived field is cleared; a user value is
+   * kept.
    */
-  fun applyQuantitySuggestion(
+  fun applyAutoFill(
       current: String,
-      lastSuggested: String?,
+      derived: Boolean,
       suggested: BigDecimal?,
-  ): QuantitySuggestion {
-    val suggestedText = suggested?.toPlainString()
-    return when {
-      suggested == null -> {
-        if (current.isBlank() || current == lastSuggested) {
-          QuantitySuggestion("", null)
-        } else {
-          QuantitySuggestion(current, null)
-        }
+  ): AutoFill =
+      when {
+        !current.isBlank() && !derived -> AutoFill(current, false)
+        suggested != null -> AutoFill(suggested.toPlainString(), true)
+        else -> AutoFill("", false)
       }
 
-      current.isBlank() || current == lastSuggested ->
-          QuantitySuggestion(suggestedText!!, suggestedText)
-
-      else -> QuantitySuggestion(current, lastSuggested)
-    }
-  }
-
   /**
-   * Precedence rule for suggested prices: a suggestion fills a blank field and keeps updating while
-   * the field still holds the previous suggestion; once the user has typed anything else, their
-   * value wins. Selecting a different instrument always takes its own quote.
+   * Precedence rule for suggested prices: a suggestion fills a blank field only; any value already
+   * in the field is kept as is. Selecting a different instrument is a context change, not a
+   * suggestion: the field always takes the new instrument's own quote, or clears without one.
    */
   fun applyPriceSuggestion(
       current: String,
-      lastSuggested: String?,
       instrumentChanged: Boolean,
       suggested: String?,
-  ): PriceSuggestion {
-    return when {
-      instrumentChanged -> PriceSuggestion(suggested ?: "", suggested)
-
-      suggested == null -> {
-        if (current.isBlank() || current == lastSuggested) {
-          PriceSuggestion("", null)
-        } else {
-          PriceSuggestion(current, lastSuggested)
-        }
+  ): String =
+      when {
+        instrumentChanged -> suggested ?: ""
+        current.isBlank() && suggested != null -> suggested
+        else -> current
       }
-
-      current.isBlank() || current == lastSuggested -> PriceSuggestion(suggested, suggested)
-
-      else -> PriceSuggestion(current, lastSuggested)
-    }
-  }
 
   private fun fxRate(currency: String, quotes: QuoteSnapshot): BigDecimal? =
       when (currency.uppercase()) {
@@ -315,13 +296,16 @@ object TransferSuggestion {
       }
 }
 
-data class QuantitySuggestion(val value: String, val lastSuggested: String?)
-
-data class PriceSuggestion(val value: String, val lastSuggested: String?)
-
 /** Both sides of a transfer that moves the destination category to target. */
 data class RebalanceInSuggestion(
     val fromQuantity: BigDecimal,
     val toQuantity: BigDecimal,
     val cappedBySource: Boolean,
 )
+
+/**
+ * The result of [TransferSuggestion.applyAutoFill]: [value] is the field's new content and
+ * [derived] whether that content is now "ours" (safe to keep updating or clear) versus a value the
+ * user owns (never rewritten).
+ */
+data class AutoFill(val value: String, val derived: Boolean)

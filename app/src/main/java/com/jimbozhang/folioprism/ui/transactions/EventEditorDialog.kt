@@ -143,16 +143,21 @@ internal class EventForm(initial: Event?, data: PortfolioData) {
   var toInstitutionId by mutableStateOf<String?>(null)
   var toInstrumentId by mutableStateOf<String?>(null)
   var toQuantity by mutableStateOf("")
+  /**
+   * True while [toQuantity] holds a value the derivation put there, so it may keep tracking the out
+   * side; a value typed by the user or saved with the event keeps it false and is never rewritten
+   * by the derivation.
+   */
+  var toQuantityDerived by mutableStateOf(false)
   var toPrice by mutableStateOf("")
   /** True when [toPrice] is typed in CNY instead of the instrument currency. */
   var toPriceInCny by mutableStateOf(false)
-  /** Last value this form suggested for [toQuantity]; user input wins. */
-  var lastSuggestedToQuantity by mutableStateOf<String?>(null)
-  /** Last derived value written to [fromPrice]; user input wins. */
-  var lastSuggestedFromPrice by mutableStateOf<String?>(null)
-  /** Last derived value written to [toPrice]; user input wins. */
-  var lastSuggestedToPrice by mutableStateOf<String?>(null)
   var feeLoss by mutableStateOf("")
+  /**
+   * True while [feeLoss] holds the auto-derived value, so it keeps tracking the legs; a value typed
+   * by the user or saved with the event keeps it false and is never rewritten.
+   */
+  var feeLossDerived by mutableStateOf(false)
   var feeFromCash by mutableStateOf(false)
   var feeInstitutionId by mutableStateOf<String?>(null)
   var feeInstrumentId by mutableStateOf<String?>(null)
@@ -280,32 +285,28 @@ fun EventEditorDialog(
     onSave: (List<Event>) -> Unit,
 ) {
   val form = remember(initial?.id) { EventForm(initial, data) }
-  // Quotes arrive (or update) asynchronously; keep the price fields in sync
-  // with the latest quote while the user has not typed their own value.
+  // Quotes arrive asynchronously; while a price field is still blank it
+  // takes the latest quote. A value in the field is never rewritten.
   LaunchedEffect(quotes) {
     val from = form.fromInstrumentId?.let(data::instrument)
     if (from?.kind == InstrumentKind.QUOTED) {
-      val applied =
+      val next =
           TransferSuggestion.applyPriceSuggestion(
               current = form.fromPrice,
-              lastSuggested = form.lastSuggestedFromPrice,
               instrumentChanged = false,
               suggested = suggestedPriceText(quotes, from, form.fromPriceInCny),
           )
-      form.fromPrice = applied.value
-      form.lastSuggestedFromPrice = applied.lastSuggested
+      if (next != form.fromPrice) form.fromPrice = next
     }
     val to = form.toInstrumentId?.let(data::instrument)
     if (to?.kind == InstrumentKind.QUOTED) {
-      val applied =
+      val next =
           TransferSuggestion.applyPriceSuggestion(
               current = form.toPrice,
-              lastSuggested = form.lastSuggestedToPrice,
               instrumentChanged = false,
               suggested = suggestedPriceText(quotes, to, form.toPriceInCny),
           )
-      form.toPrice = applied.value
-      form.lastSuggestedToPrice = applied.lastSuggested
+      if (next != form.toPrice) form.toPrice = next
     }
   }
   var error by remember(initial?.id) { mutableStateOf<String?>(null) }
@@ -641,25 +642,21 @@ private fun pickerConfig(
             instrument?.kind != InstrumentKind.QUOTED -> {
               form.fromPrice = ""
               form.fromPriceInCny = false
-              form.lastSuggestedFromPrice = null
             }
 
             else -> {
               val suggested = suggestedPriceText(quotes, instrument, form.fromPriceInCny)
-              // A different instrument always takes its own quote; for
-              // the same instrument, the derived price only replaces a
-              // blank field or one that still holds our previous
-              // suggestion, so a manually typed price survives (e.g.
-              // when only the institution changes).
-              val applied =
+              // A different instrument always takes its own quote; for the
+              // same instrument only a blank field is filled, so a typed
+              // (or saved) price survives, e.g. when only the institution
+              // changes.
+              val next =
                   TransferSuggestion.applyPriceSuggestion(
                       current = form.fromPrice,
-                      lastSuggested = form.lastSuggestedFromPrice,
                       instrumentChanged = instrumentChanged,
                       suggested = suggested,
                   )
-              form.fromPrice = applied.value
-              form.lastSuggestedFromPrice = applied.lastSuggested
+              if (next != form.fromPrice) form.fromPrice = next
               if (suggested == null) {
                 // Just added and never quoted: fetch its price on demand.
                 onRequestQuote(instrument)
@@ -684,23 +681,19 @@ private fun pickerConfig(
             instrument?.kind != InstrumentKind.QUOTED -> {
               form.toPrice = ""
               form.toPriceInCny = false
-              form.lastSuggestedToPrice = null
             }
 
             else -> {
               val suggested = suggestedPriceText(quotes, instrument, form.toPriceInCny)
-              // See TRANSFER_FROM: only a different instrument (or a
-              // blank field, or our own previous suggestion) takes the
-              // derived price; user input wins.
-              val applied =
+              // See TRANSFER_FROM: only a different instrument or a blank
+              // field takes the derived price; user input wins.
+              val next =
                   TransferSuggestion.applyPriceSuggestion(
                       current = form.toPrice,
-                      lastSuggested = form.lastSuggestedToPrice,
                       instrumentChanged = instrumentChanged,
                       suggested = suggested,
                   )
-              form.toPrice = applied.value
-              form.lastSuggestedToPrice = applied.lastSuggested
+              if (next != form.toPrice) form.toPrice = next
               if (suggested == null) {
                 onRequestQuote(instrument)
               }
@@ -1206,20 +1199,19 @@ internal fun swapTransferSides(form: EventForm) {
   val fromQty = form.fromQuantity
   val fromPx = form.fromPrice
   val fromInCny = form.fromPriceInCny
-  val fromLastPx = form.lastSuggestedFromPrice
 
   form.fromInstrumentId = form.toInstrumentId
   form.fromInstitutionId = form.toInstitutionId
   form.fromQuantity = form.toQuantity
   form.fromPrice = form.toPrice
   form.fromPriceInCny = form.toPriceInCny
-  form.lastSuggestedFromPrice = form.lastSuggestedToPrice
 
   form.toInstrumentId = fromInst
   form.toInstitutionId = fromInstId
   form.toQuantity = fromQty
   form.toPrice = fromPx
   form.toPriceInCny = fromInCny
-  form.lastSuggestedToPrice = fromLastPx
-  form.lastSuggestedToQuantity = null
+  // The new receive quantity now holds the user's own out-side value, so the
+  // derivation must not rewrite it.
+  form.toQuantityDerived = false
 }

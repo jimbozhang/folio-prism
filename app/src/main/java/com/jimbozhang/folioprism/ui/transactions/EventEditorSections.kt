@@ -32,8 +32,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +49,7 @@ import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.toCnyAmount
+import com.jimbozhang.folioprism.domain.money.toMoneyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.components.AmountHero
 import com.jimbozhang.folioprism.ui.components.FormDivider
@@ -152,17 +151,12 @@ internal fun TransferSection(
           toInstrumentId = form.toInstrumentId,
       )
 
-  // Seed the receive side while it is blank or still holds the last
-  // suggestion. Once the user types another number, that number wins.
-  //
-  // The first pass only arms the baseline instead of recomputing: when
-  // editing, toQuantity already holds the saved value, so keep it rather
-  // than rewriting it with current quotes; arming lets later from-side
-  // edits (holding slider, quantity, prices) drive it from there.
-  var firstSuggestionPass by remember { mutableStateOf(true) }
-  // Quote and FX refreshes and the price-currency toggles are triggers too:
-  // when a rate arrives after the user filled the sides, the blank receive
-  // quantity should still derive.
+  // The suggestion fills the receive quantity while it is blank and keeps
+  // updating it while the user types the out side (a previous suggestion is
+  // still "ours"); a value the user typed or that was saved with the event is
+  // never rewritten. Quote and FX refreshes and the price-currency toggles
+  // are triggers too: when a rate arrives, a blank or derived receive
+  // quantity should still update.
   LaunchedEffect(
       form.fromInstitutionId,
       form.fromInstrumentId,
@@ -175,19 +169,40 @@ internal fun TransferSection(
       form.toPriceInCny,
       quotes,
   ) {
-    if (firstSuggestionPass) {
-      firstSuggestionPass = false
-      form.lastSuggestedToQuantity = form.toQuantity
-      return@LaunchedEffect
-    }
-    val result =
-        TransferSuggestion.applyQuantitySuggestion(
+    val next =
+        TransferSuggestion.applyAutoFill(
             current = form.toQuantity,
-            lastSuggested = form.lastSuggestedToQuantity,
+            derived = form.toQuantityDerived,
             suggested = suggestedTo,
         )
-    if (result.value != form.toQuantity) form.toQuantity = result.value
-    form.lastSuggestedToQuantity = result.lastSuggested
+    if (next.value != form.toQuantity) form.toQuantity = next.value
+    if (next.derived != form.toQuantityDerived) form.toQuantityDerived = next.derived
+  }
+
+  // The fee/loss auto-fills from both legs while it is blank or still ours and keeps tracking them;
+  // a value the user typed or that was saved with the event is never rewritten. It is a money
+  // amount (two decimals). Same-currency transfers value it as out-leg minus in-leg; a
+  // cross-currency transfer only when both legs have an exact CNY value, otherwise it keeps what
+  // the user put there.
+  LaunchedEffect(
+      form.fromInstrumentId,
+      form.fromQuantity,
+      form.fromPrice,
+      form.fromPriceInCny,
+      form.toInstrumentId,
+      form.toQuantity,
+      form.toPrice,
+      form.toPriceInCny,
+      quotes,
+  ) {
+    val next =
+        TransferSuggestion.applyAutoFill(
+            current = form.feeLoss,
+            derived = form.feeLossDerived,
+            suggested = autoLoss?.toMoneyAmount(),
+        )
+    if (next.value != form.feeLoss) form.feeLoss = next.value
+    if (next.derived != form.feeLossDerived) form.feeLossDerived = next.derived
   }
 
   TransferAccountsRow(data, form, onPick)
@@ -245,7 +260,11 @@ internal fun TransferSection(
       label = "转入",
       unit = heroQuantityLabel(toInstrument),
       value = form.toQuantity,
-      onValueChange = { form.toQuantity = it },
+      onValueChange = {
+        form.toQuantity = it
+        // User input is never our derivation; stop tracking it.
+        form.toQuantityDerived = false
+      },
       secondary =
           if (toInstrument != null && toValue != null) {
             if (toInstrument.kind == InstrumentKind.CASH) {
@@ -284,9 +303,9 @@ internal fun TransferSection(
         onClick = {
           form.fromQuantity = suggestedIn.fromQuantity.toPlainString()
           form.toQuantity = suggestedIn.toQuantity.toPlainString()
-          // Treat the result as explicit user input so the value-based
-          // suggestion does not replace it afterwards.
-          form.lastSuggestedToQuantity = null
+          // A one-shot "move to target" pair, not a live derivation: keep the
+          // receive side fixed until the user changes it.
+          form.toQuantityDerived = false
         },
         modifier = Modifier.padding(start = 8.dp),
     ) {
@@ -312,7 +331,8 @@ internal fun TransferSection(
     TextButton(
         onClick = {
           form.toQuantity = suggestedTo.toPlainString()
-          form.lastSuggestedToQuantity = suggestedTo.toPlainString()
+          // Accepting the value-equivalent keeps it a live derivation.
+          form.toQuantityDerived = true
         },
         modifier = Modifier.padding(start = 8.dp),
     ) {
@@ -662,6 +682,7 @@ private fun PriceSection(
       Text(
           text =
               when {
+                form.feeLossDerived -> lossCurrency + " · 自动"
                 form.feeLoss.isNotBlank() -> lossCurrency
                 autoLoss != null -> lossCurrency + " · 自动 " + formatNative(autoLoss, lossCurrency)
                 crossCurrency -> lossCurrency + " · 跨币种不自动计算"
@@ -673,7 +694,11 @@ private fun PriceSection(
       )
       InlineNumberField(
           value = form.feeLoss,
-          onValueChange = { form.feeLoss = it },
+          onValueChange = {
+            form.feeLoss = it
+            // User input is never our auto-fill; stop tracking it.
+            form.feeLossDerived = false
+          },
           modifier = Modifier.width(120.dp),
           placeholder = "自动",
           allowNegative = true,
@@ -1101,11 +1126,9 @@ private fun togglePriceCurrency(
   }
   if (fromLeg) {
     form.fromPrice = convert(form.fromPrice) ?: ""
-    form.lastSuggestedFromPrice = convert(form.lastSuggestedFromPrice)
     form.fromPriceInCny = toCny
   } else {
     form.toPrice = convert(form.toPrice) ?: ""
-    form.lastSuggestedToPrice = convert(form.lastSuggestedToPrice)
     form.toPriceInCny = toCny
   }
 }
