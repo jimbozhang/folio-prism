@@ -560,16 +560,17 @@ class TransferSuggestionTest {
 
   @Test
   fun rebalanceInIsCappedAtSourceHoldingValue() {
-    // total 3000, growth 1000, cn bond 2000, cash 0; cash target 80%
-    // needs 2400 but only 1000 is available from the growth holding.
+    // total 3000, growth 1000, cn bond 2000, cash 0; derived cash target 80%
+    // (100 - 10 - 10) -> needs 2400 but only 1000 is available from the
+    // growth holding.
     val cnBond = quotedInstrument("ins_cn_bond", CategoryIds.CN_BOND, "CNY", "511130")
     val data =
         dataWithCategories(
             instruments = listOf(fund, cnBond, cashCny),
             categories =
                 listOf(
-                    category(CategoryIds.GROWTH, "50"),
-                    category(CategoryIds.CN_BOND, "50"),
+                    category(CategoryIds.GROWTH, "10"),
+                    category(CategoryIds.CN_BOND, "10"),
                     category(CategoryIds.CASH, "80"),
                 ),
         )
@@ -596,12 +597,12 @@ class TransferSuggestionTest {
 
   @Test
   fun rebalanceInReturnsNullWhenDestinationAtTarget() {
-    // cash target 10% but cash already 1000/4000 = 25%.
+    // derived cash target 10% (100 - 90) but cash already 1000/4000 = 25%.
     val data =
         dataWithCategories(
             instruments = listOf(fund, cashCny),
             categories =
-                listOf(category(CategoryIds.GROWTH, "50"), category(CategoryIds.CASH, "10")),
+                listOf(category(CategoryIds.GROWTH, "90"), category(CategoryIds.CASH, "10")),
         )
     val suggested =
         TransferSuggestion.suggestRebalanceIn(

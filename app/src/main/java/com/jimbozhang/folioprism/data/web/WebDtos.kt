@@ -55,8 +55,9 @@ data class CategoryViewDto(
     val share: String,
     /** Percent points, e.g. "32.0". */
     val targetPct: String,
-    val minPct: String,
-    val maxPct: String,
+    /** Absent for cash, whose target is derived from the other categories. */
+    val minPct: String? = null,
+    val maxPct: String? = null,
     val inRange: Boolean,
     val incomplete: Boolean,
     val targetValueCny: String? = null,

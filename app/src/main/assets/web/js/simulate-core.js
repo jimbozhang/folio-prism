@@ -37,6 +37,7 @@ var SimModel = (function () {
         name: category.name,
         color: category.color,
         specialRule: category.specialRule || null,
+        isCash: category.isCash === true,
         targetPct: num(category.targetPct),
         minPct: num(category.minPct),
         maxPct: num(category.maxPct),
@@ -88,6 +89,46 @@ var SimModel = (function () {
         };
       }
 
+      if (category.isCash) {
+        // The cash target is the residual of the other non-dividend,
+        // non-satellite categories; cash has no min/max of its own.
+        let derivedPct = 100;
+        list.forEach(function (other) {
+          if (other.id === category.id) return;
+          if (other.specialRule === 'dividend' || other.specialRule === 'satellite') return;
+          derivedPct -= other.targetPct;
+        });
+        const cashPct = derivedPct;
+        const cashP = percentFraction(cashPct);
+        const cashTarget = dynAmount(cashP, portfolio, category.value);
+        return {
+          id: category.id,
+          name: category.name,
+          color: category.color,
+          specialRule: category.specialRule,
+          valueCny: category.value,
+          base: portfolio,
+          share: ratio(category.value, portfolio),
+          targetPct: cashPct,
+          minPct: null,
+          maxPct: null,
+          targetValueCny: cashTarget,
+          minValueCny: null,
+          maxValueCny: null,
+          gapToTargetCny: cashTarget === null ? null : round2(category.value - cashTarget),
+          gapToMinCny: null,
+          gapToMaxCny: null,
+          inRange: true,
+          incomplete: false,
+          isSatellite: false,
+          isCash: true,
+          visualShare: ratio(category.value, total),
+          visualTarget: ratio(cashP * portfolio, total),
+          visualMin: 0,
+          visualMax: 0,
+        };
+      }
+
       // The dividend is measured against total assets (satellite included);
       // the other categories keep the non-dividend base that excludes it.
       const base = dividendCategory ? total : portfolio;
@@ -120,6 +161,7 @@ var SimModel = (function () {
         inRange: share >= minShare && share <= maxShare,
         incomplete: false,
         isSatellite: false,
+        isCash: false,
         // The simulation chart is a total-asset composition that includes
         // satellite, so every bar uses total assets as its denominator.
         visualShare: ratio(category.value, total),

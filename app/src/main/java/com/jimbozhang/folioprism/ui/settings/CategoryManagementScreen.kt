@@ -26,7 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.jimbozhang.folioprism.domain.calc.SnapshotCalculator
 import com.jimbozhang.folioprism.domain.model.Category
+import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.CategoryNames
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.SATELLITE_RULE
@@ -69,14 +71,24 @@ internal fun CategoryManagementScreen(
               if (index > 0) {
                 HorizontalDivider(color = FolioDivider)
               }
+              val isCash = category.id == CategoryIds.CASH
               ManagementRow(
                   icon = categoryIcon(category.id),
                   accent = categoryColor(category.color),
                   title = CategoryNames.builtIn(category),
                   subtitle =
-                      "目标 ${pct(category.targetPct)}" +
-                          " · 区间 ${pct(category.minPct)} – ${pct(category.maxPct)}",
-                  onClick = { editing = category },
+                      if (isCash) {
+                        "目标 ${pct(SnapshotCalculator.derivedCashTargetPct(categories))}" +
+                            " · 由其他类别推导"
+                      } else {
+                        "目标 ${pct(category.targetPct)}" +
+                            " · 区间 ${pct(category.minPct)} – ${pct(category.maxPct)}"
+                      },
+                  onClick =
+                      if (isCash) null
+                      else {
+                        { editing = category }
+                      },
               )
             }
           }

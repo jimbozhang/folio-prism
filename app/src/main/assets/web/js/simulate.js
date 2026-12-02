@@ -295,12 +295,16 @@ const SimulateView = (() => {
     }));
 
     const table = el('div', 'sim-thresholds');
-    table.appendChild(thresholdRow('最低',
-      Fmt.pctPoints(row.minPct, 1), row.minValueCny, row.gapToMinCny, true));
+    if (!row.isCash) {
+      table.appendChild(thresholdRow('最低',
+        Fmt.pctPoints(row.minPct, 1), row.minValueCny, row.gapToMinCny, true));
+    }
     table.appendChild(thresholdRow('目标',
       Fmt.pctPoints(row.targetPct, 1), row.targetValueCny, row.gapToTargetCny, null));
-    table.appendChild(thresholdRow('最高',
-      Fmt.pctPoints(row.maxPct, 1), row.maxValueCny, row.gapToMaxCny, false));
+    if (!row.isCash) {
+      table.appendChild(thresholdRow('最高',
+        Fmt.pctPoints(row.maxPct, 1), row.maxValueCny, row.gapToMaxCny, false));
+    }
     ref.result.appendChild(table);
   }
 

@@ -70,6 +70,34 @@ class RangeBarTest {
     assertEquals(0f, RangeBarWindow(0.1f, 0.1f).position(0.1f), 1e-6f)
   }
 
+  // --- cash fit window ---
+
+  @Test
+  fun fitWrapsTargetAndShareWithPad() {
+    // share 0.30, target 0.25: span 0.05, pad 0.0075
+    val w = RangeBarWindow.fit(share = 0.30f, targetShare = 0.25f)
+    assertEquals(0.2425f, w.min, 1e-6f)
+    assertEquals(0.3075f, w.max, 1e-6f)
+    assertEquals(0.5f, w.position(0.275f), 1e-6f)
+  }
+
+  @Test
+  fun fitFloorsAtZeroWithMinimumPad() {
+    // share 0.004, target 0.01: span 0.006, pad would be 0.0009 < 0.005 -> pad 0.005
+    val w = RangeBarWindow.fit(share = 0.004f, targetShare = 0.01f)
+    assertEquals(0f, w.min, 1e-6f)
+    assertEquals(0.015f, w.max, 1e-6f)
+  }
+
+  @Test
+  fun fitKeepsMarkerCenteredWhenShareEqualsTarget() {
+    // No span: the minimum pad of 0.5pp on each side puts the marker mid-bar.
+    val w = RangeBarWindow.fit(share = 0.30f, targetShare = 0.30f)
+    assertEquals(0.295f, w.min, 1e-6f)
+    assertEquals(0.305f, w.max, 1e-6f)
+    assertEquals(0.5f, w.position(0.30f), 1e-6f)
+  }
+
   // --- overview scale ---
 
   private fun snapshot(

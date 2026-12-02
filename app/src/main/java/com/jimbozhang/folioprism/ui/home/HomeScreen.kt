@@ -61,6 +61,7 @@ import com.jimbozhang.folioprism.domain.calc.PositionKey
 import com.jimbozhang.folioprism.domain.calc.RangeBarWindow
 import com.jimbozhang.folioprism.domain.calc.SnapshotCalculator
 import com.jimbozhang.folioprism.domain.model.Category
+import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
@@ -615,21 +616,31 @@ private fun CategoryCard(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        Text(
-            text =
-                "区间 ${formatPercent(SnapshotCalculator.fraction(category.category.minPct))}" +
-                    " – ${formatPercent(SnapshotCalculator.fraction(category.category.maxPct))}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (category.category.id == CategoryIds.CASH) {
+          Text(
+              text = cashGapText(category.gapToTargetCny),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          Text(
+              text =
+                  "区间 ${formatPercent(SnapshotCalculator.fraction(category.category.minPct))}" +
+                      " – ${formatPercent(SnapshotCalculator.fraction(category.category.maxPct))}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
       Spacer(modifier = Modifier.height(10.dp))
-      CategoryRangeBar(
-          category = category,
-          expanded = expanded,
-          goldSource = data.settings.gold.defaultSource,
-          usdCny = quotes.fxRates["USD"],
-      )
+      if (category.category.id != CategoryIds.CASH) {
+        CategoryRangeBar(
+            category = category,
+            expanded = expanded,
+            goldSource = data.settings.gold.defaultSource,
+            usdCny = quotes.fxRates["USD"],
+        )
+      }
       usdSubtotal?.let { native ->
         Spacer(modifier = Modifier.height(4.dp))
         Text(
@@ -854,6 +865,15 @@ private fun CategoryRangeBar(
       )
   val thresholds =
       remember(category, window, minPriceLines, maxPriceLines) {
+        val standard =
+            ThresholdAnnotation(
+                name = "标准",
+                position = window.position(category.targetShare.toFloat()),
+                percent = category.targetShare,
+                amount = category.targetValueCny,
+                diff = category.gapToTargetCny,
+                goodWhenPositive = null,
+            )
         listOf(
             ThresholdAnnotation(
                 name = "最低",
@@ -864,14 +884,7 @@ private fun CategoryRangeBar(
                 goodWhenPositive = true,
                 unitPriceLines = minPriceLines,
             ),
-            ThresholdAnnotation(
-                name = "标准",
-                position = window.position(category.targetShare.toFloat()),
-                percent = category.targetShare,
-                amount = category.targetValueCny,
-                diff = category.gapToTargetCny,
-                goodWhenPositive = null,
-            ),
+            standard,
             ThresholdAnnotation(
                 name = "最高",
                 position = window.position(maxShare.toFloat()),
@@ -938,14 +951,15 @@ private fun MarkerCaption(percent: BigDecimal, amount: BigDecimal?, position: Fl
 }
 
 /**
- * The bar itself. The rule band is tinted green, everything outside it is tinted coral, so
- * out-of-range areas read as a danger zone before any label.
+ * The bar itself. When a rule band exists it is tinted green and everything outside it is tinted
+ * coral, so out-of-range areas read as a danger zone before any label. Cash passes no band: only
+ * the target line and the marker are drawn.
  */
 @Composable
 private fun RangeTrack(
     window: RangeBarWindow,
-    minShare: Float,
-    maxShare: Float,
+    minShare: Float?,
+    maxShare: Float?,
     targetShare: Float,
     markerPosition: Float,
     markerColor: Color,
@@ -961,39 +975,43 @@ private fun RangeTrack(
         size = Size(size.width, trackHeight),
         cornerRadius = radius,
     )
-    val minX = window.position(minShare) * size.width
-    val maxX = window.position(maxShare) * size.width
-    if (minX > 0f) {
-      drawRoundRect(
-          color = FolioCoral.copy(alpha = 0.10f),
-          topLeft = Offset(0f, top),
-          size = Size(minX, trackHeight),
-          cornerRadius = radius,
-      )
-    }
-    if (maxX > minX) {
-      drawRoundRect(
-          color = FolioGreen.copy(alpha = 0.16f),
-          topLeft = Offset(minX, top),
-          size = Size(maxX - minX, trackHeight),
-          cornerRadius = radius,
-      )
-    }
-    if (maxX < size.width) {
-      drawRoundRect(
-          color = FolioCoral.copy(alpha = 0.10f),
-          topLeft = Offset(maxX, top),
-          size = Size(size.width - maxX, trackHeight),
-          cornerRadius = radius,
-      )
-    }
-    listOf(minX, maxX).forEach { x ->
-      drawLine(
-          color = Color(0xFFB3B9BB),
-          start = Offset(x, top - 2.dp.toPx()),
-          end = Offset(x, top + trackHeight + 2.dp.toPx()),
-          strokeWidth = 1.dp.toPx(),
-      )
+    minShare?.let { lo ->
+      maxShare?.let { hi ->
+        val minX = window.position(lo) * size.width
+        val maxX = window.position(hi) * size.width
+        if (minX > 0f) {
+          drawRoundRect(
+              color = FolioCoral.copy(alpha = 0.10f),
+              topLeft = Offset(0f, top),
+              size = Size(minX, trackHeight),
+              cornerRadius = radius,
+          )
+        }
+        if (maxX > minX) {
+          drawRoundRect(
+              color = FolioGreen.copy(alpha = 0.16f),
+              topLeft = Offset(minX, top),
+              size = Size(maxX - minX, trackHeight),
+              cornerRadius = radius,
+          )
+        }
+        if (maxX < size.width) {
+          drawRoundRect(
+              color = FolioCoral.copy(alpha = 0.10f),
+              topLeft = Offset(maxX, top),
+              size = Size(size.width - maxX, trackHeight),
+              cornerRadius = radius,
+          )
+        }
+        listOf(minX, maxX).forEach { x ->
+          drawLine(
+              color = Color(0xFFB3B9BB),
+              start = Offset(x, top - 2.dp.toPx()),
+              end = Offset(x, top + trackHeight + 2.dp.toPx()),
+              strokeWidth = 1.dp.toPx(),
+          )
+        }
+      }
     }
     val targetX = window.position(targetShare) * size.width
     drawLine(
@@ -1145,6 +1163,15 @@ private fun diffText(diff: BigDecimal?): String =
       diff.signum() == 0 -> "持平"
       diff.signum() > 0 -> "+" + formatCnyCompact(diff)
       else -> formatCnyCompact(diff)
+    }
+
+// Cash card: how far the current value is from the derived target, in words.
+private fun cashGapText(gap: BigDecimal?): String =
+    when {
+      gap == null -> "--"
+      gap.signum() == 0 -> "持平"
+      gap.signum() > 0 -> "高于目标 " + formatCnyCompact(gap)
+      else -> "低于目标 " + formatCnyCompact(gap.abs())
     }
 
 private val TROY_OUNCE_GRAMS = BigDecimal("31.1035")

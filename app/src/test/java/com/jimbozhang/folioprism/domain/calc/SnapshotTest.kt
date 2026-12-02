@@ -88,8 +88,27 @@ class SnapshotTest {
       assertDecimal("0", category.valueCny)
       assertDecimal("0", category.share)
       assertDecimal("0", category.visualShare)
-      assertFalse(category.inRange)
+      if (category.category.id == CategoryIds.CASH) {
+        // Cash has no rule band, so it is never "out of range".
+        assertTrue(category.inRange)
+      } else {
+        assertFalse(category.inRange)
+      }
     }
+  }
+
+  /** Overrides the stored target of several categories at once. */
+  private fun dataWithTargets(targets: Map<String, String>): PortfolioData {
+    val base = data()
+    return base.copy(
+        settings =
+            base.settings.copy(
+                categories =
+                    base.settings.categories.map { category ->
+                      targets[category.id]?.let { category.copy(targetPct = bd(it)) } ?: category
+                    }
+            )
+    )
   }
 
   @Test
@@ -213,5 +232,38 @@ class SnapshotTest {
     val snapshot = SnapshotCalculator.build(data(), positions(), provider, date)
     assertEquals(CategoryIds.DIVIDEND, snapshot.categories.first().category.id)
     assertEquals(CategoryIds.CASH, snapshot.categories.last().category.id)
+  }
+
+  /**
+   * The cash target is the residual of the non-dividend base: 100% minus the stored targets of the
+   * other five non-dividend categories. It carries no min/max of its own and is always in range.
+   */
+  @Test
+  fun cashTargetIsResidualOfOtherNonDividendCategories() {
+    val data =
+        dataWithTargets(
+            mapOf(
+                CategoryIds.GROWTH to "10",
+                CategoryIds.US_EQUITY to "15",
+                CategoryIds.US_BOND to "15",
+                CategoryIds.CN_BOND to "15",
+                CategoryIds.GOLD to "15",
+            )
+        )
+    val snapshot = SnapshotCalculator.build(data, positions(), provider, date)
+    val cash = snapshot.categories.first { it.category.id == CategoryIds.CASH }
+
+    // 100 - 10 - 15*4 = 30%, against the non-dividend base of 3640.
+    assertDecimal("30", SnapshotCalculator.derivedCashTargetPct(data.settings.categories))
+    assertDecimal("0.30", cash.targetShare)
+    assertDecimal("1131.43", cash.targetValueCny)
+    assertNull(cash.minValueCny)
+    assertNull(cash.maxValueCny)
+    assertNull(cash.gapToMinCny)
+    assertNull(cash.gapToMaxCny)
+    assertTrue(cash.inRange)
+    assertDecimal("0", cash.visualMin)
+    assertDecimal("0", cash.visualMax)
+    assertDecimal("0.2757575758", cash.visualTarget)
   }
 }

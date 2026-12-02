@@ -8,6 +8,7 @@ import com.jimbozhang.folioprism.domain.FUND
 import com.jimbozhang.folioprism.domain.INST_A
 import com.jimbozhang.folioprism.domain.INST_B
 import com.jimbozhang.folioprism.domain.assertDecimal
+import com.jimbozhang.folioprism.domain.calc.SnapshotCalculator
 import com.jimbozhang.folioprism.domain.cashInstrument
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
@@ -33,6 +34,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,6 +74,15 @@ class WebPortfolioApiTest {
 
     val cashCategory = overview.categories.first { it.id == CategoryIds.CASH }
     assertDecimal("100", cashCategory.valueCny.toBigDecimal())
+    assertTrue(cashCategory.isCash)
+    // Cash has no min/max; its target is derived from the other categories.
+    assertNull(cashCategory.minPct)
+    assertNull(cashCategory.maxPct)
+    assertEquals(
+        SnapshotCalculator.derivedCashTargetPct(env.repository.data.value!!.settings.categories)
+            .plain(),
+        cashCategory.targetPct,
+    )
     val growthCategory = overview.categories.first { it.id == CategoryIds.GROWTH }
     assertDecimal("20", growthCategory.valueCny.toBigDecimal())
     assertTrue(overview.categories.all { it.color.isNotBlank() })

@@ -100,7 +100,9 @@ const OverviewView = {
     values.appendChild(main);
     values.appendChild(el('div', 'cat-range', satellite
       ? '不计入再平衡'
-      : '区间 ' + Fmt.pctPoints(category.minPct, 1) + ' – ' + Fmt.pctPoints(category.maxPct, 1)));
+      : category.isCash
+        ? '由其他类别推导'
+        : '区间 ' + Fmt.pctPoints(category.minPct, 1) + ' – ' + Fmt.pctPoints(category.maxPct, 1)));
     body.appendChild(values);
 
     const usd = usdSubtotal(positions);
@@ -206,7 +208,7 @@ function allocationCard(categories, options) {
     const name = el('div', 'alloc-name');
     name.appendChild(colorDot(category.color));
     name.appendChild(el('span', 'nm', category.name));
-    if (!satellite) {
+    if (!satellite && !category.isCash) {
       name.appendChild(el('span', 'target',
         Fmt.pctPoints(category.minPct, 1) + '–' + Fmt.pctPoints(category.maxPct, 1)));
     }
@@ -221,23 +223,27 @@ function allocationCard(categories, options) {
 
     const bar = el('div', 'alloc-bar');
     if (!satellite) {
-      const minPos = barPosition(category.visualMin, scale);
-      const maxPos = barPosition(category.visualMax, scale);
-      const zone = el('div', 'alloc-zone');
-      zone.style.left = minPos + '%';
-      zone.style.width = Math.max(0, maxPos - minPos) + '%';
-      bar.appendChild(zone);
+      // Cash has no rule band: fill and target line only.
+      if (!category.isCash) {
+        const minPos = barPosition(category.visualMin, scale);
+        const maxPos = barPosition(category.visualMax, scale);
+        const zone = el('div', 'alloc-zone');
+        zone.style.left = minPos + '%';
+        zone.style.width = Math.max(0, maxPos - minPos) + '%';
+        bar.appendChild(zone);
+
+        [minPos, maxPos].forEach(function (position) {
+          const mark = el('div', 'alloc-mark');
+          mark.style.left = position + '%';
+          bar.appendChild(mark);
+        });
+      }
 
       const fill = el('div', 'alloc-fill');
       fill.style.width = barPosition(category.visualShare, scale) + '%';
       fill.style.background = category.color || 'var(--gold)';
       bar.appendChild(fill);
 
-      [minPos, maxPos].forEach(function (position) {
-        const mark = el('div', 'alloc-mark');
-        mark.style.left = position + '%';
-        bar.appendChild(mark);
-      });
       const target = el('div', 'alloc-target');
       target.style.left = barPosition(category.visualTarget, scale) + '%';
       bar.appendChild(target);
@@ -279,10 +285,13 @@ function allocationCard(categories, options) {
 function categoryRangeViz(category, options) {
   const opts = options || {};
   const share = numOr(category.share, 0);
-  const minShare = numOr(category.minPct, 0) / 100;
-  const maxShare = numOr(category.maxPct, 0) / 100;
+  // Cash has no rule band: the window wraps just the target and the current share.
+  const isCash = category.isCash === true;
+  const minShare = isCash ? null : numOr(category.minPct, 0) / 100;
+  const maxShare = isCash ? null : numOr(category.maxPct, 0) / 100;
   const targetShare = numOr(category.targetPct, 0) / 100;
-  const window = opts.window || rangeWindow(share, minShare, maxShare);
+  const window = opts.window ||
+    (isCash ? fitWindow(share, targetShare) : rangeWindow(share, minShare, maxShare));
   const position = function (value) { return window.position(value); };
 
   const viz = el('div', 'range-viz');
@@ -296,25 +305,27 @@ function categoryRangeViz(category, options) {
   viz.appendChild(captionRow);
 
   const track = el('div', 'range-track');
-  const minX = position(minShare);
-  const maxX = position(maxShare);
-  const outLeft = el('div', 'range-out');
-  outLeft.style.left = '0%';
-  outLeft.style.width = minX + '%';
-  track.appendChild(outLeft);
-  const zone = el('div', 'range-zone');
-  zone.style.left = minX + '%';
-  zone.style.width = Math.max(0, maxX - minX) + '%';
-  track.appendChild(zone);
-  const outRight = el('div', 'range-out');
-  outRight.style.left = maxX + '%';
-  outRight.style.right = '0%';
-  track.appendChild(outRight);
-  [minX, maxX].forEach(function (x) {
-    const tick = el('div', 'range-tick');
-    tick.style.left = x + '%';
-    track.appendChild(tick);
-  });
+  if (minShare !== null) {
+    const minX = position(minShare);
+    const maxX = position(maxShare);
+    const outLeft = el('div', 'range-out');
+    outLeft.style.left = '0%';
+    outLeft.style.width = minX + '%';
+    track.appendChild(outLeft);
+    const zone = el('div', 'range-zone');
+    zone.style.left = minX + '%';
+    zone.style.width = Math.max(0, maxX - minX) + '%';
+    track.appendChild(zone);
+    const outRight = el('div', 'range-out');
+    outRight.style.left = maxX + '%';
+    outRight.style.right = '0%';
+    track.appendChild(outRight);
+    [minX, maxX].forEach(function (x) {
+      const tick = el('div', 'range-tick');
+      tick.style.left = x + '%';
+      track.appendChild(tick);
+    });
+  }
   const target = el('div', 'range-target');
   target.style.left = position(targetShare) + '%';
   track.appendChild(target);
@@ -328,15 +339,19 @@ function categoryRangeViz(category, options) {
     const hasGoldPrice = category.goldMinPriceCnyPerGram !== null &&
       category.goldMinPriceCnyPerGram !== undefined;
     const axis = el('div', 'range-axis' + (hasGoldPrice ? ' with-price' : ''));
-    axis.appendChild(axisColumn('最低', minX,
-      Fmt.pctPoints(category.minPct, 1), category.minValueCny,
-      category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
+    if (minShare !== null) {
+      axis.appendChild(axisColumn('最低', position(minShare),
+        Fmt.pctPoints(category.minPct, 1), category.minValueCny,
+        category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
+    }
     axis.appendChild(axisColumn('目标', position(targetShare),
       Fmt.pctPoints(category.targetPct, 1), category.targetValueCny,
       null, category.gapToTargetCny, null));
-    axis.appendChild(axisColumn('最高', maxX,
-      Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
-      category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
+    if (minShare !== null) {
+      axis.appendChild(axisColumn('最高', position(maxShare),
+        Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
+        category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
+    }
     viz.appendChild(axis);
   }
 
@@ -419,6 +434,27 @@ function overviewScale(categories) {
 function barPosition(fraction, scale) {
   const value = numOr(fraction, 0) / scale;
   return Math.max(0, Math.min(1, value)) * 100;
+}
+
+/**
+ * Window for the cash bar, which has no rule band: it wraps just the target and the current share,
+ * padded by 15% of the span (at least 0.5 percentage points), floored at zero.
+ */
+function fitWindow(share, targetShare) {
+  const lo = Math.min(targetShare, share);
+  const hi = Math.max(targetShare, share);
+  const pad = Math.max((hi - lo) * 0.15, 0.005);
+  const min = Math.max(0, lo - pad);
+  const max = hi + pad;
+  return {
+    min: min,
+    max: max,
+    position: function (value) {
+      const range = max - min;
+      if (range <= 0) return 0;
+      return Math.max(0, Math.min(1, (value - min) / range)) * 100;
+    },
+  };
 }
 
 /** Same window as the app's range bar: rule band plus the current share, 15% padding. */
