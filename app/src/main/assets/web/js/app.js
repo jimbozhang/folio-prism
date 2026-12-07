@@ -3,6 +3,9 @@ const State = {
   portfolio: null,
   overview: null,
   view: 'overview',
+  // The overview page hosts two modes: reading the current state and
+  // simulating changes against it.
+  overviewMode: 'view',
   ledger: {
     type: 'all',
     institutionId: 'all',
@@ -58,7 +61,6 @@ function render() {
     tab.classList.toggle('active', tab.dataset.view === State.view);
   });
   if (State.view === 'overview') OverviewView.render(root, State);
-  else if (State.view === 'simulate') SimulateView.render(root, State);
   else LedgerView.render(root, State);
 }
 

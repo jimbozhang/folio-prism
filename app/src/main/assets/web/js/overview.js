@@ -1,10 +1,23 @@
-/* 概览：总资产、资产配置、分类卡片（范围条/阈值/偏离/持仓）。 */
+/* 概览：总资产、资产配置、分类卡片。页面有“查看 / 模拟”两个模式，两种
+ * 模式共用同一套页面结构与同一个分类卡片渲染器；模拟模式只是把金额换成
+ * 可编辑的输入、让范围条可拖动，并实时显示相对当前值的变化。 */
 const OverviewView = {
 
   render(root, state) {
-    const overview = state.overview;
     const page = el('div', 'page');
+    page.appendChild(this.modeBar(state));
 
+    if (state.overviewMode === 'simulate') {
+      SimulateView.renderBody(page, state);
+    } else {
+      this.renderBody(page, state);
+    }
+    root.appendChild(page);
+  },
+
+  /** 查看模式主体：与模拟模式同一套摘要、配置条与分类卡片。 */
+  renderBody(page, state) {
+    const overview = state.overview;
     this.banners(page, overview);
     page.appendChild(this.summaryCard(overview));
     const self = this;
@@ -13,9 +26,37 @@ const OverviewView = {
       paddedAmounts: true,
     }));
     overview.categories.forEach(function (category) {
-      page.appendChild(this.categoryCard(overview, category));
-    }, this);
-    root.appendChild(page);
+      const refs = {};
+      page.appendChild(categoryCard(category, {
+        total: numOr(overview.totalValueCny, 0),
+        positions: positionsOf(overview, category.id),
+        refs: refs,
+      }));
+      if (!isSatellite(category)) {
+        refs.vizHost.appendChild(categoryRangeViz(category));
+      }
+    });
+  },
+
+  /**
+   * The action button entering or leaving simulation, right-aligned in its own
+   * control row: it reads as a button, not a page label, and its wording
+   * always names the action it performs.
+   */
+  modeBar(state) {
+    const bar = el('div', 'mode-bar');
+    const on = state.overviewMode === 'simulate';
+    const btn = el('button', 'btn ghost mode-toggle' + (on ? ' active' : ''),
+      on ? '退出模拟' : '模拟调仓');
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = on ? '退出模拟，返回当前持仓状态' : '以当前金额为初始值试算调仓';
+    btn.addEventListener('click', function () {
+      state.overviewMode = on ? 'view' : 'simulate';
+      render();
+    });
+    bar.appendChild(btn);
+    return bar;
   },
 
   banners(page, overview) {
@@ -37,29 +78,15 @@ const OverviewView = {
   },
 
   summaryCard(overview) {
-    const card = el('div', 'card summary-card');
-    card.appendChild(el('div', 'summary-label', '总资产'));
-    card.appendChild(el('div', 'summary-total', Fmt.cny2(overview.totalValueCny)));
-    card.appendChild(el('div', 'summary-divider'));
-    const metrics = el('div', 'summary-metrics');
-    metrics.appendChild(this.summaryMetric(
-      '红利', Fmt.cny2(overview.dividendValueCny), Fmt.percent(overview.dividendShare)));
-    metrics.appendChild(this.summaryMetric(
-      '组合', Fmt.cny2(overview.portfolioValueCny), Fmt.percent(overview.portfolioShare)));
-    if (overview.satelliteValueCny) {
-      metrics.appendChild(this.summaryMetric(
-        '卫星', Fmt.cny2(overview.satelliteValueCny), Fmt.percent(overview.satelliteShare)));
-    }
-    card.appendChild(metrics);
-    return card;
-  },
-
-  summaryMetric(label, value, share) {
-    const metric = el('div', 'summary-metric');
-    metric.appendChild(el('div', 'label', label));
-    metric.appendChild(el('div', 'value', value));
-    metric.appendChild(el('div', 'sub', share));
-    return metric;
+    return summaryCardFrom({
+      total: overview.totalValueCny,
+      dividend: overview.dividendValueCny,
+      dividendShare: overview.dividendShare,
+      portfolio: overview.portfolioValueCny,
+      portfolioShare: overview.portfolioShare,
+      satellite: overview.satelliteValueCny,
+      satelliteShare: overview.satelliteShare,
+    });
   },
 
   /** Scrolls the target category card into view. */
@@ -69,124 +96,244 @@ const OverviewView = {
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
 
-  categoryCard(overview, category) {
-    const satellite = isSatellite(category);
-    const positions = overview.positions.filter(function (position) {
-      return position.categoryId === category.id;
-    });
-    const card = el('div', 'cat-card');
-    card.id = 'cat-' + category.id;
-
-    const head = el('div', 'cat-head');
-    const line = el('div', 'cat-title-line');
-    line.appendChild(colorDot(category.color));
-    line.appendChild(el('span', 'cat-name', category.name));
-    line.appendChild(el('span',
-      'cat-share' + (satellite ? '' : ' ' + (category.inRange ? 'in' : 'out')),
-      Fmt.percent(category.share)));
-    head.appendChild(line);
-    card.appendChild(head);
-
-    const body = el('div', 'cat-body');
-    const values = el('div', 'cat-values');
-    const main = el('div');
-    main.appendChild(el('div', 'cat-value', Fmt.cny2(category.valueCny)));
-    if (satellite) {
-      main.appendChild(el('div', 'cat-target', '占总资产 ' + Fmt.percent(category.share)));
-    } else {
-      main.appendChild(el('div', 'cat-target',
-        '目标 ' + Fmt.cny2(category.targetValueCny) + ' · ' + Fmt.pctPoints(category.targetPct, 1)));
-    }
-    values.appendChild(main);
-    values.appendChild(el('div', 'cat-range', satellite
-      ? '不计入再平衡'
-      : category.isCash
-        ? '由其他类别推导'
-        : '区间 ' + Fmt.pctPoints(category.minPct, 1) + ' – ' + Fmt.pctPoints(category.maxPct, 1)));
-    body.appendChild(values);
-
-    const usd = usdSubtotal(positions);
-    if (usd !== null) {
-      body.appendChild(el('div', 'cat-meta', '美元资产 ' + Fmt.native2(usd, 'USD')));
-    }
-    if (category.incomplete) {
-      body.appendChild(el('div', 'cat-meta bad', '部分价格缺失，估值不完整'));
-    }
-
-    if (!satellite) body.appendChild(categoryRangeViz(category));
-
-    const details = el('div', 'cat-details');
-    if (positions.length === 0) {
-      details.appendChild(el('div', 'cat-empty', '该类别暂无持仓'));
-    } else {
-      details.appendChild(this.positionsTable(overview, positions));
-    }
-    body.appendChild(details);
-
-    card.appendChild(body);
-    return card;
-  },
-
-  positionsTable(overview, positions) {
-    const total = numOr(overview.totalValueCny, 0);
-    const wrap = el('div', 'table-wrap');
-    const table = el('table', 'table pos-table');
-
-    const head = el('thead');
-    const headRow = el('tr');
-    ['机构', '代码', '名称', '数量', '单价', '市值', '占比'].forEach(function (label, index) {
-      headRow.appendChild(el('th', index >= 3 ? 'num' : null, label));
-    });
-    head.appendChild(headRow);
-    table.appendChild(head);
-
-    const body = el('tbody');
-    positions.forEach(function (position) {
-      const row = el('tr');
-      row.appendChild(el('td', 'pos-broker', position.institutionName));
-      row.appendChild(el('td', 'pos-code', position.instrumentCode || '—'));
-      row.appendChild(el('td', 'pos-name', position.instrumentName));
-
-      if (position.kind === 'cash') {
-        row.appendChild(el('td', 'num', Fmt.native2(position.quantity, position.currency)));
-        row.appendChild(el('td', 'num', '—'));
-      } else {
-        row.appendChild(el('td', 'num', Fmt.quantity2(position.quantity) + ' ' + position.unit));
-        row.appendChild(el('td', 'num',
-          position.price === null ? '--' : Fmt.native2(position.price, position.currency)));
-      }
-
-      const valueCell = el('td', 'num');
-      if (position.valueCny === null) {
-        valueCell.appendChild(el('span', 'pos-missing', '缺价'));
-      } else if (position.kind === 'quoted' && !isCny(position.currency)) {
-        // Foreign assets show their native market value only, like the app.
-        const nativeValue = Fmt.mul(position.quantity, position.price);
-        valueCell.appendChild(el('span', null,
-          nativeValue === null ? '--' : Fmt.native2(nativeValue, position.currency)));
-      } else {
-        valueCell.appendChild(el('span', null, Fmt.cny2(position.valueCny)));
-      }
-      row.appendChild(valueCell);
-
-      row.appendChild(el('td', 'num',
-        position.valueCny === null || total <= 0
-          ? '--'
-          : Fmt.percent(numOr(position.valueCny, 0) / total)));
-      body.appendChild(row);
-    });
-    table.appendChild(body);
-    wrap.appendChild(table);
-    return wrap;
-  },
-
 };
+
+/** Positions of one category from the overview payload. */
+function positionsOf(overview, categoryId) {
+  return overview.positions.filter(function (position) {
+    return position.categoryId === categoryId;
+  });
+}
+
+/** 总资产摘要卡：查看与模拟模式共用，模拟模式传入重算后的数值。 */
+function summaryCardFrom(values) {
+  const card = el('div', 'card summary-card');
+  card.appendChild(el('div', 'summary-label', '总资产'));
+  card.appendChild(el('div', 'summary-total', Fmt.cny2(values.total)));
+  card.appendChild(el('div', 'summary-divider'));
+  const metrics = el('div', 'summary-metrics');
+  metrics.appendChild(summaryMetric('红利', Fmt.cny2(values.dividend), Fmt.percent(values.dividendShare)));
+  metrics.appendChild(summaryMetric('组合', Fmt.cny2(values.portfolio), Fmt.percent(values.portfolioShare)));
+  if (values.satellite) {
+    metrics.appendChild(summaryMetric('卫星', Fmt.cny2(values.satellite), Fmt.percent(values.satelliteShare)));
+  }
+  card.appendChild(metrics);
+  return card;
+}
+
+function summaryMetric(label, value, share) {
+  const metric = el('div', 'summary-metric');
+  metric.appendChild(el('div', 'label', label));
+  metric.appendChild(el('div', 'value', value));
+  metric.appendChild(el('div', 'sub', share));
+  return metric;
+}
+
+/**
+ * One category card, shared by both modes. Without `editable` it reads like a
+ * plain report card; with it the amount becomes an input with a reset button
+ * and the delta readout. The bar, threshold axis and holdings table are the
+ * same widgets either way — the caller fills `refs.vizHost` with the range
+ * viz (view mode immediately, simulate mode on every refresh so it follows
+ * the edits).
+ *
+ * opts: { total, positions, refs, editable: { value(), onInput(v), onReset() } }
+ */
+function categoryCard(category, opts) {
+  const o = opts || {};
+  const editable = o.editable || null;
+  const refs = o.refs || {};
+  const satellite = isSatellite(category);
+  const card = el('div', 'cat-card');
+  card.id = 'cat-' + category.id;
+
+  const head = el('div', 'cat-head');
+  const line = el('div', 'cat-title-line');
+  line.appendChild(colorDot(category.color));
+  line.appendChild(el('span', 'cat-name', category.name));
+  if (satellite) line.appendChild(el('span', 'sim-tag', '不计入再平衡'));
+  const share = el('span',
+    'cat-share' + (satellite ? '' : ' ' + (category.inRange ? 'in' : 'out')),
+    Fmt.percent(category.share));
+  line.appendChild(share);
+  head.appendChild(line);
+  card.appendChild(head);
+
+  const body = el('div', 'cat-body');
+  const values = el('div', 'cat-values');
+
+  const main = el('div');
+  let deltaRow = null;
+  if (editable) {
+    const control = el('div', 'sim-control');
+    const amountBox = el('label', 'sim-amount-wrap');
+    amountBox.appendChild(el('span', 'currency', '¥'));
+    const input = el('input', 'sim-amount');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', category.name + '金额');
+    input.value = displayAmount(editable.value());
+    amountBox.appendChild(input);
+    control.appendChild(amountBox);
+
+    const reset = el('button', 'btn ghost sim-reset', '重置');
+    reset.type = 'button';
+    reset.title = '恢复为当前金额';
+    reset.addEventListener('click', editable.onReset);
+    control.appendChild(reset);
+    main.appendChild(control);
+
+    deltaRow = el('div', 'sim-delta hidden');
+
+    bindAmountInput(input, editable);
+    refs.input = input;
+    refs.reset = reset;
+    refs.delta = deltaRow;
+  } else {
+    main.appendChild(el('div', 'cat-value', Fmt.cny2(category.valueCny)));
+  }
+  values.appendChild(main);
+
+  const targetText = el('div', 'cat-target');
+  if (satellite) {
+    targetText.textContent = '占总资产 ' + Fmt.percent(category.share);
+  } else if (category.isCash) {
+    targetText.textContent = '由其他类别推导';
+  } else {
+    targetText.className = 'cat-range';
+    targetText.textContent =
+      '区间 ' + Fmt.pctPoints(category.minPct, 1) + ' – ' + Fmt.pctPoints(category.maxPct, 1);
+  }
+  values.appendChild(targetText);
+  body.appendChild(values);
+  if (deltaRow !== null) body.appendChild(deltaRow);
+
+  const usd = usdSubtotal(o.positions || []);
+  if (usd !== null) {
+    body.appendChild(el('div', 'cat-meta', '美元资产 ' + Fmt.native2(usd, 'USD')));
+  }
+  if (category.incomplete) {
+    body.appendChild(el('div', 'cat-meta bad', '部分价格缺失，估值不完整'));
+  }
+
+  const vizHost = el('div');
+  body.appendChild(vizHost);
+
+  const details = el('div', 'cat-details');
+  // Simulate mode: the table below is the actual holding, which no longer
+  // matches the edited amount; label it when the card differs from current.
+  const note = el('div', 'cat-meta hidden', '以下为当前实际持仓');
+  if (editable) details.appendChild(note);
+  const positions = o.positions || [];
+  if (positions.length === 0) {
+    details.appendChild(el('div', 'cat-empty', '该类别暂无持仓'));
+  } else {
+    details.appendChild(positionsTable(positions, o.total));
+  }
+  body.appendChild(details);
+
+  card.appendChild(body);
+
+  refs.share = share;
+  refs.vizHost = vizHost;
+  refs.note = note;
+  o.refs = refs;
+  return card;
+}
+
+function bindAmountInput(input, editable) {
+  input.addEventListener('focus', function () {
+    input.value = plainAmount(editable.value());
+  });
+  input.addEventListener('input', function () {
+    const parsed = parseAmount(input.value);
+    if (parsed === null) return;
+    editable.onInput(parsed);
+  });
+  input.addEventListener('blur', function () {
+    input.value = displayAmount(editable.value());
+  });
+  input.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') input.blur();
+  });
+}
+
+const amountInputFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+
+function displayAmount(value) {
+  return amountInputFormat.format(value);
+}
+
+function plainAmount(value) {
+  return String(Math.round(value * 100) / 100);
+}
+
+function parseAmount(text) {
+  const cleaned = String(text).replace(/[¥,\s]/g, '');
+  if (cleaned === '' || !/^\d+(\.\d*)?$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+function positionsTable(positions, total) {
+  const wrap = el('div', 'table-wrap');
+  const table = el('table', 'table pos-table');
+
+  const head = el('thead');
+  const headRow = el('tr');
+  ['机构', '代码', '名称', '数量', '单价', '市值', '占比'].forEach(function (label, index) {
+    headRow.appendChild(el('th', index >= 3 ? 'num' : null, label));
+  });
+  head.appendChild(headRow);
+  table.appendChild(head);
+
+  const body = el('tbody');
+  positions.forEach(function (position) {
+    const row = el('tr');
+    row.appendChild(el('td', 'pos-broker', position.institutionName));
+    row.appendChild(el('td', 'pos-code', position.instrumentCode || '—'));
+    row.appendChild(el('td', 'pos-name', position.instrumentName));
+
+    if (position.kind === 'cash') {
+      row.appendChild(el('td', 'num', Fmt.native2(position.quantity, position.currency)));
+      row.appendChild(el('td', 'num', '—'));
+    } else {
+      row.appendChild(el('td', 'num', Fmt.quantity2(position.quantity) + ' ' + position.unit));
+      row.appendChild(el('td', 'num',
+        position.price === null ? '--' : Fmt.native2(position.price, position.currency)));
+    }
+
+    const valueCell = el('td', 'num');
+    if (position.valueCny === null) {
+      valueCell.appendChild(el('span', 'pos-missing', '缺价'));
+    } else if (position.kind === 'quoted' && !isCny(position.currency)) {
+      // Foreign assets show their native market value only, like the app.
+      const nativeValue = Fmt.mul(position.quantity, position.price);
+      valueCell.appendChild(el('span', null,
+        nativeValue === null ? '--' : Fmt.native2(nativeValue, position.currency)));
+    } else {
+      valueCell.appendChild(el('span', null, Fmt.cny2(position.valueCny)));
+    }
+    row.appendChild(valueCell);
+
+    row.appendChild(el('td', 'num',
+      position.valueCny === null || total <= 0
+        ? '--'
+        : Fmt.percent(numOr(position.valueCny, 0) / total)));
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  wrap.appendChild(table);
+  return wrap;
+}
 
 /**
  * Allocation bars: share against the target band for each category.
  * Satellite categories follow the strategy rows with a fill only: no target
  * band or target line. The overview passes a row click handler that expands
- * the matching card; the simulation tab reuses the card without navigation.
+ * the matching card; the simulation mode reuses the card without navigation.
  */
 function allocationCard(categories, options) {
   const opts = options || {};
@@ -274,10 +421,7 @@ function allocationCard(categories, options) {
 
 /**
  * Current-value callout, rule-band track and threshold axis for one category.
- * `options.hideAxis` omits the floating threshold columns; the simulation
- * tab uses it when values sit far outside the band and the columns would
- * collide, and prints the thresholds as rows instead.
- * `options.window` overrides the computed track window (the simulation tab
+ * `options.window` overrides the computed track window (the simulation mode
  * freezes it while dragging so the marker tracks the pointer exactly), and
  * `options.onScrub(share, window)` turns the track into a draggable bar that
  * reports the share under the pointer; `options.onScrubEnd()` fires on release.
@@ -335,25 +479,23 @@ function categoryRangeViz(category, options) {
   if (opts.onScrub) bindScrub(track, window, opts);
   viz.appendChild(track);
 
-  if (!opts.hideAxis) {
-    const hasGoldPrice = category.goldMinPriceCnyPerGram !== null &&
-      category.goldMinPriceCnyPerGram !== undefined;
-    const axis = el('div', 'range-axis' + (hasGoldPrice ? ' with-price' : ''));
-    if (minShare !== null) {
-      axis.appendChild(axisColumn('最低', position(minShare),
-        Fmt.pctPoints(category.minPct, 1), category.minValueCny,
-        category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
-    }
-    axis.appendChild(axisColumn('目标', position(targetShare),
-      Fmt.pctPoints(category.targetPct, 1), category.targetValueCny,
-      null, category.gapToTargetCny, null));
-    if (minShare !== null) {
-      axis.appendChild(axisColumn('最高', position(maxShare),
-        Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
-        category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
-    }
-    viz.appendChild(axis);
+  const hasGoldPrice = category.goldMinPriceCnyPerGram !== null &&
+    category.goldMinPriceCnyPerGram !== undefined;
+  const axis = el('div', 'range-axis' + (hasGoldPrice ? ' with-price' : ''));
+  if (minShare !== null) {
+    axis.appendChild(axisColumn('最低', position(minShare),
+      Fmt.pctPoints(category.minPct, 1), category.minValueCny,
+      category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
   }
+  axis.appendChild(axisColumn('目标', position(targetShare),
+    Fmt.pctPoints(category.targetPct, 1), category.targetValueCny,
+    null, category.gapToTargetCny, null));
+  if (minShare !== null) {
+    axis.appendChild(axisColumn('最高', position(maxShare),
+      Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
+      category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
+  }
+  viz.appendChild(axis);
 
   const ends = el('div', 'axis-ends');
   ends.appendChild(el('span', null, Math.round(window.min * 100) + '%'));
@@ -523,4 +665,3 @@ function usdSubtotal(positions) {
   }));
   return /^-?0(\.0*)?$/.test(total) ? null : total;
 }
-
