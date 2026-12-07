@@ -1,6 +1,7 @@
-/* 概览：总资产、资产配置、分类卡片。页面有“查看 / 模拟”两个模式，两种
- * 模式共用同一套页面结构与同一个分类卡片渲染器；模拟模式只是把金额换成
- * 可编辑的输入、让范围条可拖动，并实时显示相对当前值的变化。 */
+/* Overview: total assets, allocation and category cards. The page has two
+ * modes, "查看" and "模拟"; both share the same page structure and category
+ * card renderer — simulation only swaps amounts for editable inputs, makes
+ * the range bars draggable and shows deltas against the current values. */
 const OverviewView = {
 
   render(root, state) {
@@ -16,7 +17,8 @@ const OverviewView = {
     root.appendChild(page);
   },
 
-  /** 查看模式主体：与模拟模式同一套摘要、配置条与分类卡片。 */
+  /** Read-mode body: the same summary, allocation card and category cards as
+   * simulate mode. */
   renderBody(page, state) {
     const overview = state.overview;
     this.banners(page, overview);
@@ -109,8 +111,9 @@ function positionsOf(overview, categoryId) {
 }
 
 /**
- * 总资产摘要卡：查看与模拟模式共用。模拟模式传入重算后的数值与初始值，
- * 数值相对初始值有变化时在对应金额下显示差额与差异百分比。
+ * The total-assets summary card, shared by both modes. Simulate mode passes
+ * the recomputed values together with the initial ones; any difference renders
+ * as the delta amount and percentage under that figure.
  */
 function summaryCardFrom(values) {
   const initial = values.initial || {};
@@ -472,12 +475,16 @@ function categoryRangeViz(category, options) {
   const opts = options || {};
   const share = numOr(category.share, 0);
   // Cash has no rule band: the window wraps just the target and the current share.
+  // Satellite holds no target at all: the window starts at zero and wraps the share.
   const isCash = category.isCash === true;
-  const minShare = isCash ? null : numOr(category.minPct, 0) / 100;
-  const maxShare = isCash ? null : numOr(category.maxPct, 0) / 100;
+  const satellite = category.specialRule === 'satellite';
+  const minShare = isCash || satellite ? null : numOr(category.minPct, 0) / 100;
+  const maxShare = isCash || satellite ? null : numOr(category.maxPct, 0) / 100;
   const targetShare = numOr(category.targetPct, 0) / 100;
   const window = opts.window ||
-    (isCash ? fitWindow(share, targetShare) : rangeWindow(share, minShare, maxShare));
+    (isCash ? fitWindow(share, targetShare)
+      : satellite ? satelliteWindow(share)
+        : rangeWindow(share, minShare, maxShare));
   const position = function (value) { return window.position(value); };
 
   const viz = el('div', 'range-viz');
@@ -512,32 +519,37 @@ function categoryRangeViz(category, options) {
       track.appendChild(tick);
     });
   }
-  const target = el('div', 'range-target');
-  target.style.left = position(targetShare) + '%';
-  track.appendChild(target);
+  // Satellites carry no target, so no target line for them.
+  if (!satellite) {
+    const target = el('div', 'range-target');
+    target.style.left = position(targetShare) + '%';
+    track.appendChild(target);
+  }
   const marker = el('div', 'range-marker ' + (category.inRange ? 'in' : 'out'));
   marker.style.left = position(share) + '%';
   track.appendChild(marker);
   if (opts.onScrub) bindScrub(track, window, opts);
   viz.appendChild(track);
 
-  const hasGoldPrice = category.goldMinPriceCnyPerGram !== null &&
-    category.goldMinPriceCnyPerGram !== undefined;
-  const axis = el('div', 'range-axis' + (hasGoldPrice ? ' with-price' : ''));
-  if (minShare !== null) {
-    axis.appendChild(axisColumn('最低', position(minShare),
-      Fmt.pctPoints(category.minPct, 1), category.minValueCny,
-      category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
+  if (!opts.hideAxis && !satellite) {
+    const hasGoldPrice = category.goldMinPriceCnyPerGram !== null &&
+      category.goldMinPriceCnyPerGram !== undefined;
+    const axis = el('div', 'range-axis' + (hasGoldPrice ? ' with-price' : ''));
+    if (minShare !== null) {
+      axis.appendChild(axisColumn('最低', position(minShare),
+        Fmt.pctPoints(category.minPct, 1), category.minValueCny,
+        category.goldMinPriceCnyPerGram, category.gapToMinCny, true));
+    }
+    axis.appendChild(axisColumn('目标', position(targetShare),
+      Fmt.pctPoints(category.targetPct, 1), category.targetValueCny,
+      null, category.gapToTargetCny, null));
+    if (minShare !== null) {
+      axis.appendChild(axisColumn('最高', position(maxShare),
+        Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
+        category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
+    }
+    viz.appendChild(axis);
   }
-  axis.appendChild(axisColumn('目标', position(targetShare),
-    Fmt.pctPoints(category.targetPct, 1), category.targetValueCny,
-    null, category.gapToTargetCny, null));
-  if (minShare !== null) {
-    axis.appendChild(axisColumn('最高', position(maxShare),
-      Fmt.pctPoints(category.maxPct, 1), category.maxValueCny,
-      category.goldMaxPriceCnyPerGram, category.gapToMaxCny, false));
-  }
-  viz.appendChild(axis);
 
   const ends = el('div', 'axis-ends');
   ends.appendChild(el('span', null, Math.round(window.min * 100) + '%'));
@@ -637,6 +649,22 @@ function fitWindow(share, targetShare) {
       const range = max - min;
       if (range <= 0) return 0;
       return Math.max(0, Math.min(1, (value - min) / range)) * 100;
+    },
+  };
+}
+
+/**
+ * Window for the satellite bar: it spans zero to twice the current share, so
+ * the marker starts exactly in the middle and can be dragged down to zero or
+ * up to double.
+ */
+function satelliteWindow(share) {
+  const max = Math.max(share * 2, 0.01);
+  return {
+    min: 0,
+    max: max,
+    position: function (value) {
+      return Math.max(0, Math.min(1, value / max)) * 100;
     },
   };
 }

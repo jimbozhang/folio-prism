@@ -109,8 +109,9 @@ button { font: inherit; }
 .page { display: flex; flex-direction: column; gap: 16px; }
 .loading { padding: 60px 0; text-align: center; color: var(--muted); }
 
-/* 分类卡片双列排布，两种模式共用。多栏布局让两列各自紧排，卡片高度
- * 不齐时不会像网格那样在短卡片下方留下大块空白。 */
+/* Category cards flow in two columns, shared by both modes. The multi-column
+ * layout packs each column tightly, so uneven card heights leave no large
+ * gaps below short cards the way a grid would. */
 .cat-grid { column-count: 2; column-gap: 16px; }
 .cat-grid .cat-card {
   display: block;
@@ -118,7 +119,8 @@ button { font: inherit; }
   margin-bottom: 16px;
 }
 
-/* 概览页：进入 / 退出模拟的动作按钮，右对齐，读作按钮而不是页面标签 */
+/* Overview page: the enter/exit simulation action button, right-aligned so it
+ * reads as a button rather than a page label */
 .mode-bar { display: flex; justify-content: flex-end; align-items: center; }
 .mode-toggle { padding: 5px 16px; font-size: 13px; }
 .mode-toggle[aria-pressed="true"] {
@@ -144,7 +146,7 @@ button { font: inherit; }
   gap: 4px 8px;
 }
 
-/* 概览顶部：总资产与红利/组合/卫星合并为一张卡片 */
+/* Overview top: total assets plus dividend/portfolio/satellite merged into one card */
 .summary-label { font-size: 12px; color: var(--muted); }
 .summary-total {
   font-size: 32px;
@@ -491,7 +493,7 @@ button { font: inherit; }
 }
 .hidden { display: none !important; }
 
-/* 模拟计算：金额输入 + 范围条拖动 + 实时阈值 */
+/* Simulation: amount inputs + draggable range bars + live thresholds */
 .sim-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -499,7 +501,8 @@ button { font: inherit; }
   gap: 12px;
   margin-right: 12px;
 }
-/* 模拟模式：总资产与模拟配置两张卡片钉在顶栏下方，分类卡片从其下滚过 */
+/* Simulate mode: the total-assets and allocation cards stay pinned below the
+ * topbar while the category cards scroll underneath */
 .sim-pinned {
   position: sticky;
   top: var(--topbar-h, 61px);
@@ -507,9 +510,18 @@ button { font: inherit; }
   display: flex;
   flex-direction: column;
   gap: 16px;
+  /* Bottom padding so scrolling cards never slide flush against the
+   * "全部重置" button */
+  padding-bottom: 16px;
+  /* Short windows: the pinned area scrolls itself so the "全部重置" button
+   * is never clipped by the viewport */
+  max-height: calc(100vh - var(--topbar-h, 61px) - 8px);
+  overflow-y: auto;
   background: var(--bg);
 }
 .sim-reset-all, .sim-rebalance-toggle { padding: 5px 12px; font-size: 13px; }
+/* "全部重置" sits below the allocation card, right-aligned as a card action */
+.sim-pinned .sim-reset-all { align-self: flex-end; }
 .sim-rebalance-toggle[aria-pressed="true"] {
   background: var(--gold);
   border-color: var(--gold);
@@ -551,7 +563,7 @@ button { font: inherit; }
 .sim-delta.loss { color: var(--coral); }
 .sim-tag { font-size: 11px; font-weight: 400; color: var(--muted); }
 
-/* 模拟模式：摘要卡与模拟配置条上的差额读数 */
+/* Simulate mode: delta readouts on the summary card and the allocation card */
 .summary-delta {
   margin-top: 4px;
   font-size: 13px;

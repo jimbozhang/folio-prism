@@ -1,6 +1,7 @@
-/* 模拟计算：与概览共用同一页面与分类卡片，只把金额换成输入框、让范围条
- * 可拖动，实时重算各类别的最低/目标/最高金额与占比。只在本页计算，不写
- * 回任何数据。 */
+/* Simulation: shares the overview page and its category cards; only the
+ * amounts become inputs and the range bars draggable, recomputing each
+ * category's min/target/max amounts and shares live. Everything is computed in
+ * this page only and never written back. */
 const SimulateView = (() => {
   const MAX_AMOUNT = 1e12;
 
@@ -79,6 +80,13 @@ const SimulateView = (() => {
     pinned.appendChild(summaryHost);
     allocHost = el('div');
     pinned.appendChild(allocHost);
+    // Reset-all sits right under the allocation card it resets.
+    const resetAll = el('button', 'btn ghost sim-reset-all', '全部重置');
+    resetAll.type = 'button';
+    resetAll.title = '所有类别恢复为当前金额';
+    resetAll.addEventListener('click', resetAllValues);
+    refs.allReset = resetAll;
+    pinned.appendChild(resetAll);
     page.appendChild(pinned);
 
     const model = SimModel.build(sim.categories, sim.values);
@@ -117,12 +125,6 @@ const SimulateView = (() => {
     bar.appendChild(rebalance);
     refs.rebalanceToggle = rebalance;
 
-    const resetAll = el('button', 'btn ghost sim-reset-all', '全部重置');
-    resetAll.type = 'button';
-    resetAll.title = '所有类别恢复为当前金额';
-    resetAll.addEventListener('click', resetAllValues);
-    bar.appendChild(resetAll);
-    refs.allReset = resetAll;
     return bar;
   }
 
@@ -140,7 +142,10 @@ const SimulateView = (() => {
 
   function setValue(id, value) {
     if (!sim || !Number.isFinite(value)) return;
-    if (sim.rebalance && cashCategory() && !isCashCategory(id)) {
+    const category = sim.categories.filter(function (c) { return c.id === id; })[0];
+    // Satellites never take part in rebalancing: their edits change the total.
+    const rebalances = !!category && category.specialRule !== 'satellite';
+    if (sim.rebalance && rebalances && cashCategory() && !isCashCategory(id)) {
       applyRebalancedChange(id, value);
       return;
     }
@@ -262,18 +267,17 @@ const SimulateView = (() => {
 
     // The range bar doubles as the slider: dragging its marker moves the
     // amount live. The window is frozen for the drag so the marker tracks
-    // the pointer exactly.
+    // the pointer exactly. Satellites get a plain bar with no target line.
     clearNode(ref.vizHost);
-    if (!row.isSatellite) {
-      ref.vizHost.appendChild(categoryRangeViz(row, {
-        window: drag && drag.id === row.id ? drag.window : undefined,
-        onScrub: function (share, windowAtStart) {
-          if (windowAtStart) startDrag(row, windowAtStart);
-          scrubTo(row, share);
-        },
-        onScrubEnd: endDrag,
-      }));
-    }
+    ref.vizHost.appendChild(categoryRangeViz(row, {
+      hideAxis: row.isSatellite === true,
+      window: drag && drag.id === row.id ? drag.window : undefined,
+      onScrub: function (share, windowAtStart) {
+        if (windowAtStart) startDrag(row, windowAtStart);
+        scrubTo(row, share);
+      },
+      onScrubEnd: endDrag,
+    }));
   }
 
   /**
@@ -303,7 +307,7 @@ const SimulateView = (() => {
       base: numOr(row.base, 0),
       startValue: value,
       startCash: cash ? numOr(sim.values[cash.id], 0) : 0,
-      rebalance: !!sim.rebalance && !isCashCategory(row.id),
+      rebalance: !!sim.rebalance && !isCashCategory(row.id) && !row.isSatellite,
     };
   }
 

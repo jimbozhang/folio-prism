@@ -1,4 +1,5 @@
-/* 流水页：筛选、按日分组、6 类事件的新增/编辑/删除。 */
+/* Ledger page: filters, per-day grouping, and create/edit/delete for the six
+ * event kinds. */
 const LedgerView = (() => {
   const EVENT_TYPES = [
     { key: 'transfer', label: '转账' },
