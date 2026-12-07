@@ -73,10 +73,11 @@ const SimulateView = (() => {
     model.categories.forEach(function (row) { rows[row.id] = row; });
     const total = numOr(model.totalValueCny, 0);
 
+    const grid = el('div', 'cat-grid');
     sim.categories.forEach(function (category) {
       const cardRefs = {};
       refs[category.id] = cardRefs;
-      page.appendChild(categoryCard(rows[category.id], {
+      grid.appendChild(categoryCard(rows[category.id], {
         total: total,
         positions: positionsOf(state.overview, category.id),
         refs: cardRefs,
@@ -87,6 +88,7 @@ const SimulateView = (() => {
         },
       }));
     });
+    page.appendChild(grid);
 
     refresh();
   }

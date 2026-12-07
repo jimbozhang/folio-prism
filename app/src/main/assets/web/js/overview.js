@@ -25,9 +25,10 @@ const OverviewView = {
       onRowClick: function (categoryId) { self.focusCategory(categoryId); },
       paddedAmounts: true,
     }));
+    const grid = el('div', 'cat-grid');
     overview.categories.forEach(function (category) {
       const refs = {};
-      page.appendChild(categoryCard(category, {
+      grid.appendChild(categoryCard(category, {
         total: numOr(overview.totalValueCny, 0),
         positions: positionsOf(overview, category.id),
         refs: refs,
@@ -36,6 +37,7 @@ const OverviewView = {
         refs.vizHost.appendChild(categoryRangeViz(category));
       }
     });
+    page.appendChild(grid);
   },
 
   /**
