@@ -15,6 +15,7 @@ import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
+import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.QuoteMode
 import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
@@ -104,6 +105,13 @@ object HistoryCalculator {
     // flow-adjusted ("market only") curve.
     val dailyExternal = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
     val dailyInternal = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
+    // Per-position movement of each day.
+    val dailyPositions = linkedMapOf<LocalDate, MutableMap<PositionKey, BigDecimal>>()
+    // Gross inflows of each day, the denominator side of the flow-adjusted
+    // curve (see DailyFlow.categoryInflows).
+    val dailyCategoryInflow = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
+    val dailyPositionInflow = linkedMapOf<LocalDate, MutableMap<PositionKey, BigDecimal>>()
+    val dailyTotalInflow = linkedMapOf<LocalDate, BigDecimal>()
 
     fun addDaily(
         target: MutableMap<LocalDate, MutableMap<String, BigDecimal>>,
@@ -113,6 +121,29 @@ object HistoryCalculator {
     ) {
       val byCategory = target.getOrPut(date) { linkedMapOf() }
       byCategory[categoryId] = (byCategory[categoryId] ?: BigDecimal.ZERO).add(value)
+    }
+
+    fun addDailyPosition(date: LocalDate, position: PositionRef, value: BigDecimal) {
+      val byPosition = dailyPositions.getOrPut(date) { linkedMapOf() }
+      val key = PositionKey(position.institutionId, position.instrumentId)
+      byPosition[key] = (byPosition[key] ?: BigDecimal.ZERO).add(value)
+    }
+
+    fun addCategoryInflow(date: LocalDate, categoryId: String, value: BigDecimal) {
+      if (value.signum() > 0) addDaily(dailyCategoryInflow, date, categoryId, value)
+    }
+
+    fun addPositionInflow(date: LocalDate, position: PositionRef, value: BigDecimal) {
+      if (value.signum() <= 0) return
+      val key = PositionKey(position.institutionId, position.instrumentId)
+      val byPosition = dailyPositionInflow.getOrPut(date) { linkedMapOf() }
+      byPosition[key] = (byPosition[key] ?: BigDecimal.ZERO).add(value)
+    }
+
+    fun addTotalInflow(date: LocalDate, value: BigDecimal) {
+      if (value.signum() > 0) {
+        dailyTotalInflow[date] = (dailyTotalInflow[date] ?: BigDecimal.ZERO).add(value)
+      }
     }
 
     data.events.forEach { event ->
@@ -143,11 +174,15 @@ object HistoryCalculator {
           ) {
             add(instFlows, event.from.instrumentId, fromValueCny.negate())
             add(instFlows, event.to.instrumentId, toValueCny)
+            addDailyPosition(date, event.from, fromValueCny.negate())
+            addDailyPosition(date, event.to, toValueCny)
+            addPositionInflow(date, event.to, toValueCny)
             if (fromCategory != toCategory) {
               add(flows, fromCategory, fromValueCny.negate())
               add(flows, toCategory, toValueCny)
               addDaily(dailyInternal, date, fromCategory, fromValueCny.negate())
               addDaily(dailyInternal, date, toCategory, toValueCny)
+              addCategoryInflow(date, toCategory, toValueCny)
             }
           }
           // The embedded fee/loss is stored in its native currency.
@@ -190,7 +225,10 @@ object HistoryCalculator {
               fx(event.currency, provider)?.let { event.amount.multiply(it).toCnyAmount() }
           if (amountCny != null) {
             val source = event.source
-            source?.let { add(instFlows, it.instrumentId, amountCny.negate()) }
+            source?.let {
+              add(instFlows, it.instrumentId, amountCny.negate())
+              addDailyPosition(date, it, amountCny.negate())
+            }
             // With a source the amount moves between instruments,
             // so it is a flow for the destination. Without a
             // source (e.g. interest) the destination position
@@ -200,6 +238,8 @@ object HistoryCalculator {
             // flows and lets source-less income land in P&L.
             if (source != null) {
               add(instFlows, event.destination.instrumentId, amountCny)
+              addDailyPosition(date, event.destination, amountCny)
+              addPositionInflow(date, event.destination, amountCny)
             }
             if (
                 sourceCategory != null &&
@@ -210,6 +250,7 @@ object HistoryCalculator {
               add(flows, destinationCategory, amountCny)
               addDaily(dailyInternal, date, sourceCategory, amountCny.negate())
               addDaily(dailyInternal, date, destinationCategory, amountCny)
+              addCategoryInflow(date, destinationCategory, amountCny)
             }
           }
         }
@@ -228,6 +269,10 @@ object HistoryCalculator {
             add(instFlows, event.position.instrumentId, signed)
             add(flows, category, signed)
             addDaily(dailyExternal, date, category, signed)
+            addDailyPosition(date, event.position, signed)
+            addCategoryInflow(date, category, signed)
+            addPositionInflow(date, event.position, signed)
+            addTotalInflow(date, signed)
           }
         }
 
@@ -272,6 +317,10 @@ object HistoryCalculator {
             add(instFlows, event.position.instrumentId, value)
             add(flows, category, value)
             addDaily(dailyExternal, date, category, value)
+            addDailyPosition(date, event.position, value)
+            addCategoryInflow(date, category, value)
+            addPositionInflow(date, event.position, value)
+            addTotalInflow(date, value)
           }
         }
 
@@ -299,6 +348,10 @@ object HistoryCalculator {
               add(instFlows, event.position.instrumentId, value)
               add(flows, category, value)
               addDaily(dailyExternal, date, category, value)
+              addDailyPosition(date, event.position, value)
+              addCategoryInflow(date, category, value)
+              addPositionInflow(date, event.position, value)
+              addTotalInflow(date, value)
             }
           }
         }
@@ -377,13 +430,18 @@ object HistoryCalculator {
     val dailyFlows = days.mapNotNull { day ->
       val external = dailyExternal[day]
       val internal = dailyInternal[day]
-      if (external == null && internal == null) {
+      val positionMovements = dailyPositions[day]
+      if (external == null && internal == null && positionMovements == null) {
         null
       } else {
         DailyFlow(
             date = day,
             externalByCategory = external.orEmpty(),
             internalByCategory = internal.orEmpty(),
+            positionFlows = positionMovements.orEmpty(),
+            categoryInflows = dailyCategoryInflow[day].orEmpty(),
+            positionInflows = dailyPositionInflow[day].orEmpty(),
+            totalInflow = dailyTotalInflow[day] ?: BigDecimal.ZERO,
         )
       }
     }
@@ -411,8 +469,9 @@ object HistoryCalculator {
 
   /**
    * Restates [curve] without the effect of capital flows: each day's market return (value change
-   * minus that day's flow) is applied to the previous adjusted value. The adjusted line therefore
-   * only reflects prices, dividends and fees.
+   * minus that day's flow, over that day's opening capital — the previous value plus the gross
+   * inflow) is applied to the previous adjusted value. The adjusted line therefore only reflects
+   * prices, dividends and fees.
    */
   private fun adjustedCurve(
       curve: List<DailyPortfolioValue>,
@@ -424,11 +483,25 @@ object HistoryCalculator {
         adjustStream(
             values = curve.map { it.totalCny },
             flows = curve.map { flowByDate[it.date]?.netTotal ?: BigDecimal.ZERO },
+            inflows = curve.map { flowByDate[it.date]?.totalInflow ?: BigDecimal.ZERO },
         )
     val categories = categoryIds.associateWith { categoryId ->
       adjustStream(
           values = curve.map { it.categoryValues[categoryId] },
           flows = curve.map { flowByDate[it.date]?.netFor(categoryId) ?: BigDecimal.ZERO },
+          inflows =
+              curve.map {
+                flowByDate[it.date]?.categoryInflows?.get(categoryId) ?: BigDecimal.ZERO
+              },
+      )
+    }
+    val positionKeys = linkedSetOf<PositionKey>()
+    curve.forEach { positionKeys += it.positionValues.keys }
+    val positionStreams = positionKeys.associateWith { key ->
+      adjustStream(
+          values = curve.map { it.positionValues[key] },
+          flows = curve.map { flowByDate[it.date]?.positionFlows?.get(key) ?: BigDecimal.ZERO },
+          inflows = curve.map { flowByDate[it.date]?.positionInflows?.get(key) ?: BigDecimal.ZERO },
       )
     }
     return curve.mapIndexed { index, point ->
@@ -436,6 +509,7 @@ object HistoryCalculator {
           date = point.date,
           totalCny = total[index],
           categoryValues = categoryIds.associateWith { categories.getValue(it)[index] },
+          positionValues = positionKeys.associateWith { positionStreams.getValue(it)[index] },
           incomplete = point.incomplete,
       )
     }
@@ -444,10 +518,13 @@ object HistoryCalculator {
   /**
    * Time-weighted restatement of one value stream. A stream that is still empty is seeded by its
    * first positive value; missing (null) days are kept as gaps and do not change the running index.
+   * Each day's growth divides by its opening capital — the previous value plus that day's gross
+   * inflow — so a day pushing money through a near-empty balance cannot explode the percentage.
    */
   private fun adjustStream(
       values: List<BigDecimal?>,
       flows: List<BigDecimal>,
+      inflows: List<BigDecimal>,
   ): List<BigDecimal?> {
     var previous: BigDecimal? = null
     var index: BigDecimal? = null
@@ -462,11 +539,12 @@ object HistoryCalculator {
                   value
                       .subtract(previous)
                       .subtract(flows[day])
-                      .divide(previous, RATIO_SCALE, RoundingMode.HALF_UP)
+                      .divide(previous.add(inflows[day]), RATIO_SCALE, RoundingMode.HALF_UP)
               current.multiply(BigDecimal.ONE.add(growth))
             }
-            // A stream that starts from zero: seed it where it appears.
-            value.signum() > 0 -> value
+            // The stream rested at zero and is being refilled (e.g. a fund
+            // sold out and bought again): the new value is capital, not
+            // market gain, so the running index must keep its level.
             else -> current
           }
       previous = value
@@ -553,6 +631,7 @@ object HistoryCalculator {
     var incomplete = false
     val categoryValues = linkedMapOf<String, BigDecimal?>()
     data.settings.categories.forEach { categoryValues[it.id] = BigDecimal.ZERO }
+    val positionValues = linkedMapOf<PositionKey, BigDecimal?>()
 
     positions.forEach { (key, quantity) ->
       val instrument = data.instrument(key.instrumentId)
@@ -565,6 +644,7 @@ object HistoryCalculator {
         if (quantity.signum() != 0) {
           incomplete = true
           categoryValues[instrument.categoryId] = null
+          positionValues[key] = null
         }
         return@forEach
       }
@@ -573,12 +653,14 @@ object HistoryCalculator {
       if (current != null) {
         categoryValues[instrument.categoryId] = current.add(value)
       }
+      positionValues[key] = value
     }
 
     return DailyPortfolioValue(
         date = date,
         totalCny = if (incomplete) null else total,
         categoryValues = categoryValues,
+        positionValues = positionValues,
         incomplete = incomplete,
     )
   }

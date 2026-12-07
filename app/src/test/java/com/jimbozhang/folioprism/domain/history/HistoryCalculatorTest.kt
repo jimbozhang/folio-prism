@@ -6,6 +6,7 @@ import com.jimbozhang.folioprism.domain.FUND
 import com.jimbozhang.folioprism.domain.INST_A
 import com.jimbozhang.folioprism.domain.assertDecimal
 import com.jimbozhang.folioprism.domain.calc.HistoryCalculator
+import com.jimbozhang.folioprism.domain.calc.PositionKey
 import com.jimbozhang.folioprism.domain.cashInstrument
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
@@ -18,6 +19,7 @@ import com.jimbozhang.folioprism.domain.model.IncomeKind
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.QuoteConfig
 import com.jimbozhang.folioprism.domain.model.QuoteMode
+import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.money.bd
 import com.jimbozhang.folioprism.domain.opening
 import com.jimbozhang.folioprism.domain.portfolio
@@ -149,6 +151,88 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun adjustedCurveKeepsIndexWhenAFundIsSoldOutAndRefilled() {
+    // Mirrors the real portfolio's bond fund: bought for 100, sold out
+    // completely, then refilled with only 50. The refill is capital, so the
+    // adjusted index must stay where it was instead of resetting to 50 (which
+    // showed a huge fake loss on the range return).
+    val events =
+        listOf(
+            opening(ref(INST_A, CASH_CNY), amount = "1000", date = "2026-01-01T00:00:00+08:00"),
+            transfer(
+                from = ref(INST_A, CASH_CNY),
+                to = ref(INST_A, FUND),
+                fromQuantity = "100",
+                toQuantity = "10",
+                toPrice = "10",
+                date = "2026-01-02T00:00:00+08:00",
+            ),
+            transfer(
+                from = ref(INST_A, FUND),
+                to = ref(INST_A, CASH_CNY),
+                fromQuantity = "10",
+                fromPrice = "10",
+                toQuantity = "100",
+                date = "2026-01-03T00:00:00+08:00",
+            ),
+            transfer(
+                from = ref(INST_A, CASH_CNY),
+                to = ref(INST_A, FUND),
+                fromQuantity = "50",
+                toQuantity = "5",
+                toPrice = "10",
+                date = "2026-01-04T00:00:00+08:00",
+            ),
+        )
+    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val adjusted = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+
+    assertDecimal("100", adjusted[1])
+    // Sold out: flat. Refilled with 50: the index must stay at 100, and the
+    // last day's 10 -> 12 price move applies to the refilled 50 (+20%).
+    assertDecimal("100", adjusted[2])
+    assertDecimal("100", adjusted[3])
+    assertDecimal("120", adjusted.last())
+  }
+
+  @Test
+  fun churningMoneyThroughATinyBalanceDoesNotExplodeTheAdjustedCurve() {
+    // Mirrors the real cash account: a near-empty balance (50) receives a
+    // large deposit the same day it buys a fund and pays a fee (80). The
+    // day's opening capital is the balance plus that deposit, so the fee
+    // reads as -0.8% instead of -160% — the old divisor (the balance alone)
+    // flipped the index negative and produced a fake -150% range loss.
+    val events =
+        listOf(
+            opening(ref(INST_A, CASH_CNY), amount = "50", date = "2026-01-01T00:00:00+08:00"),
+            ExternalEvent(
+                direction = ExternalDirection.IN,
+                classification = ExternalClassification.CAPITAL,
+                position = ref(INST_A, CASH_CNY),
+                amount = bd("10000"),
+                currency = "CNY",
+                date = "2026-01-02T00:00:00+08:00",
+            ),
+            TransferEvent(
+                from = ref(INST_A, CASH_CNY),
+                to = ref(INST_A, FUND),
+                fromQuantity = bd("9900"),
+                toQuantity = bd("990"),
+                toPrice = bd("10"),
+                feePosition = ref(INST_A, CASH_CNY),
+                feeAmount = bd("80"),
+                date = "2026-01-02T00:00:00+08:00",
+            ),
+        )
+    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val cash = result.adjustedCurve.map { it.categoryValues[CategoryIds.CASH] }
+
+    assertDecimal("50", cash[0])
+    assertDecimal("49.60", cash[1])
+    assertTrue(cash.all { it == null || it.signum() > 0 })
+  }
+
+  @Test
   fun transferFlowIsInternalAndLeavesCurvesUnmoved() {
     val events =
         baseEvents() +
@@ -173,6 +257,46 @@ class HistoryCalculatorTest {
     assertDecimal("1000", dayPoint.categoryValues[CategoryIds.CASH])
     assertDecimal("100", dayPoint.categoryValues[CategoryIds.GROWTH])
     assertDecimal("1140", result.adjustedCurve.last().totalCny)
+  }
+
+  @Test
+  fun curveCarriesPerPositionValues() {
+    val result = HistoryCalculator.build(data(baseEvents()), cache(), emptyMap(), from, to)
+    val cash = PositionKey(INST_A, CASH_CNY)
+    val fund = PositionKey(INST_A, FUND)
+
+    // Day one: 10 fund shares at the cached 10, cash 1000.
+    assertDecimal("1000", result.curve.first().positionValues[cash])
+    assertDecimal("100", result.curve.first().positionValues[fund])
+    // End of range: the fund revalues to 12 × 10.
+    assertDecimal("120", result.curve.last().positionValues[fund])
+  }
+
+  @Test
+  fun transferRecordsPositionFlowsOnBothLegs() {
+    val events =
+        baseEvents() +
+            transfer(
+                from = ref(INST_A, CASH_CNY),
+                to = ref(INST_A, FUND),
+                fromQuantity = "100",
+                toQuantity = "10",
+                toPrice = "10",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val cash = PositionKey(INST_A, CASH_CNY)
+    val fund = PositionKey(INST_A, FUND)
+
+    val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
+    assertDecimal("-100", day.positionFlows[cash])
+    assertDecimal("100", day.positionFlows[fund])
+
+    // The position-level adjusted streams hold each leg at its pre-flow
+    // value on the transfer day: the buy itself must not lift the fund.
+    val adjustedDay = result.adjustedCurve[9]
+    assertDecimal("100", adjustedDay.positionValues[fund])
+    assertDecimal("1000", adjustedDay.positionValues[cash])
   }
 
   @Test

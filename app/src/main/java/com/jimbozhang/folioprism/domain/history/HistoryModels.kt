@@ -1,5 +1,6 @@
 package com.jimbozhang.folioprism.domain.history
 
+import com.jimbozhang.folioprism.domain.calc.PositionKey
 import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.serialization.Serializable
@@ -37,6 +38,8 @@ data class DailyPortfolioValue(
     val totalCny: BigDecimal?,
     /** Null when any position in that category could not be priced. */
     val categoryValues: Map<String, BigDecimal?>,
+    /** Value of each position this day. Null when a nonzero position could not be priced. */
+    val positionValues: Map<PositionKey, BigDecimal?> = emptyMap(),
     val incomplete: Boolean,
 )
 
@@ -52,6 +55,21 @@ data class DailyFlow(
     val date: LocalDate,
     val externalByCategory: Map<String, BigDecimal> = emptyMap(),
     val internalByCategory: Map<String, BigDecimal> = emptyMap(),
+    /**
+     * Per-position non-market movement of the day: anything in or out of that position. Unlike the
+     * category maps, same-category transfers count too, since every movement into or out of a
+     * position is a flow for that position's curve.
+     */
+    val positionFlows: Map<PositionKey, BigDecimal> = emptyMap(),
+    /**
+     * Gross inflow of the day per category (all sources), and the gross external inflow of the
+     * whole portfolio. The flow-adjusted curve divides the day's market move by the day's opening
+     * capital — the previous value plus this inflow — so a day that pushes money through a
+     * near-empty balance does not explode into a huge fake return.
+     */
+    val categoryInflows: Map<String, BigDecimal> = emptyMap(),
+    val positionInflows: Map<PositionKey, BigDecimal> = emptyMap(),
+    val totalInflow: BigDecimal = BigDecimal.ZERO,
 ) {
   /** Net flow of one category, positive = into the category. */
   fun netFor(categoryId: String): BigDecimal =
