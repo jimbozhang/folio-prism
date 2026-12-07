@@ -5,10 +5,11 @@ const OverviewView = {
 
   render(root, state) {
     const page = el('div', 'page');
-    page.appendChild(this.modeBar(state));
+    const bar = this.modeBar(state);
+    page.appendChild(bar);
 
     if (state.overviewMode === 'simulate') {
-      SimulateView.renderBody(page, state);
+      SimulateView.renderBody(page, state, bar);
     } else {
       this.renderBody(page, state);
     }
@@ -107,28 +108,61 @@ function positionsOf(overview, categoryId) {
   });
 }
 
-/** 总资产摘要卡：查看与模拟模式共用，模拟模式传入重算后的数值。 */
+/**
+ * 总资产摘要卡：查看与模拟模式共用。模拟模式传入重算后的数值与初始值，
+ * 数值相对初始值有变化时在对应金额下显示差额与差异百分比。
+ */
 function summaryCardFrom(values) {
+  const initial = values.initial || {};
   const card = el('div', 'card summary-card');
   card.appendChild(el('div', 'summary-label', '总资产'));
   card.appendChild(el('div', 'summary-total', Fmt.cny2(values.total)));
+  const totalDelta = scenarioDeltaOf(values.total, initial.total);
+  if (totalDelta) {
+    card.appendChild(el('div', 'summary-delta ' + totalDelta.cls, totalDelta.text));
+  }
   card.appendChild(el('div', 'summary-divider'));
   const metrics = el('div', 'summary-metrics');
-  metrics.appendChild(summaryMetric('红利', Fmt.cny2(values.dividend), Fmt.percent(values.dividendShare)));
-  metrics.appendChild(summaryMetric('组合', Fmt.cny2(values.portfolio), Fmt.percent(values.portfolioShare)));
+  metrics.appendChild(summaryMetric(
+    '红利', Fmt.cny2(values.dividend), Fmt.percent(values.dividendShare),
+    scenarioDeltaOf(values.dividend, initial.dividend)));
+  metrics.appendChild(summaryMetric(
+    '组合', Fmt.cny2(values.portfolio), Fmt.percent(values.portfolioShare),
+    scenarioDeltaOf(values.portfolio, initial.portfolio)));
   if (values.satellite) {
-    metrics.appendChild(summaryMetric('卫星', Fmt.cny2(values.satellite), Fmt.percent(values.satelliteShare)));
+    metrics.appendChild(summaryMetric(
+      '卫星', Fmt.cny2(values.satellite), Fmt.percent(values.satelliteShare),
+      scenarioDeltaOf(values.satellite, initial.satellite)));
   }
   card.appendChild(metrics);
   return card;
 }
 
-function summaryMetric(label, value, share) {
+function summaryMetric(label, value, share, delta) {
   const metric = el('div', 'summary-metric');
   metric.appendChild(el('div', 'label', label));
   metric.appendChild(el('div', 'value', value));
   metric.appendChild(el('div', 'sub', share));
+  if (delta) {
+    metric.appendChild(el('div', 'metric-delta ' + delta.cls, delta.text));
+  }
   return metric;
+}
+
+/**
+ * Difference between a scenario value and its initial value, as
+ * "+¥5,999.5（+42.9%）", plus the gain/loss class. Null when unchanged.
+ */
+function scenarioDeltaOf(value, initial) {
+  const v = Fmt.num(value);
+  const i = Fmt.num(initial);
+  if (v === null || i === null) return null;
+  const diff = v - i;
+  if (Math.abs(diff) < 0.005) return null;
+  const sign = diff > 0 ? '+' : '-';
+  const text = sign + '¥' + displayAmount(Math.abs(diff)) +
+    (i > 0 ? '（' + sign + Fmt.percent(Math.abs(diff) / i, 1) + '）' : '');
+  return { text: text, cls: diff > 0 ? 'gain' : 'loss' };
 }
 
 /**
@@ -367,6 +401,12 @@ function allocationCard(categories, options) {
     amounts.appendChild(el('div', 'current', amountText(category.valueCny)));
     if (!satellite) {
       amounts.appendChild(el('div', 'target', '目标 ' + amountText(category.targetValueCny)));
+    }
+    if (opts.deltaFor) {
+      const delta = opts.deltaFor(category);
+      if (delta) {
+        amounts.appendChild(el('div', 'alloc-delta ' + delta.cls, delta.text));
+      }
     }
     row.appendChild(amounts);
 

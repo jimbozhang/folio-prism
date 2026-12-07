@@ -496,10 +496,19 @@ button { font: inherit; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
-  margin-top: 2px;
+  gap: 12px;
+  margin-right: 12px;
 }
-.sim-toolbar .hint { flex: 1; min-width: 240px; font-size: 12px; color: var(--muted); }
+/* 模拟模式：总资产与模拟配置两张卡片钉在顶栏下方，分类卡片从其下滚过 */
+.sim-pinned {
+  position: sticky;
+  top: var(--topbar-h, 61px);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--bg);
+}
 .sim-reset-all, .sim-rebalance-toggle { padding: 5px 12px; font-size: 13px; }
 .sim-rebalance-toggle[aria-pressed="true"] {
   background: var(--gold);
@@ -541,6 +550,27 @@ button { font: inherit; }
 .sim-delta.gain { color: var(--green); }
 .sim-delta.loss { color: var(--coral); }
 .sim-tag { font-size: 11px; font-weight: 400; color: var(--muted); }
+
+/* 模拟模式：摘要卡与模拟配置条上的差额读数 */
+.summary-delta {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.metric-delta {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.alloc-delta {
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.summary-delta.gain, .metric-delta.gain, .alloc-delta.gain { color: var(--green); }
+.summary-delta.loss, .metric-delta.loss, .alloc-delta.loss { color: var(--coral); }
 .sim-control { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
 .toast {

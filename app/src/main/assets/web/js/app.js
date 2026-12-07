@@ -73,7 +73,16 @@ async function reload() {
   updateHeader();
 }
 
+/** Publishes the topbar height so sticky content can sit right below it. */
+function syncTopbarHeight() {
+  const topbar = document.querySelector('.topbar');
+  if (!topbar) return;
+  document.documentElement.style.setProperty('--topbar-h', topbar.offsetHeight + 'px');
+}
+
 async function boot() {
+  syncTopbarHeight();
+  window.addEventListener('resize', syncTopbarHeight);
   document.querySelectorAll('.tab').forEach(function (tab) {
     tab.addEventListener('click', function () {
       if (State.view === tab.dataset.view) return;

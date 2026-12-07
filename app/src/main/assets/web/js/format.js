@@ -65,9 +65,14 @@ const Fmt = (() => {
   }
 
   /* Pads a decimal value to at least two fraction digits, keeping any extra
-   * precision untouched (no rounding); mirrors the app's amount display. */
+   * precision untouched (no rounding); mirrors the app's amount display. JS
+   * numbers are always rounded to two decimals: their string form may carry
+   * float residues (10348153.840000002) that must not surface. */
   function pad2(value) {
     if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? fmt2.format(value) : null;
+    }
     const parts = decParts(String(value));
     if (parts === null) {
       const n = num(value);

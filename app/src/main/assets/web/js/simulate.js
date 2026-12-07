@@ -8,6 +8,8 @@ const SimulateView = (() => {
   let refs = null;
   let summaryHost = null;
   let allocHost = null;
+  // The overview snapshot the simulation started from, for the delta readouts.
+  let overviewSnapshot = null;
   // Active marker drag: the frozen track window plus the residual
   // (base - value) that inverts a share back into an amount.
   let drag = null;
@@ -55,18 +57,29 @@ const SimulateView = (() => {
    * each card only gains an amount input, a reset button and the delta line,
    * and its range bar becomes scrubbable.
    */
-  function renderBody(page, state) {
+  function renderBody(page, state, modeBar) {
     sim = ensureState(state);
+    overviewSnapshot = state.overview;
     refs = {};
     drag = null;
 
-    page.appendChild(toolbar());
+    // The simulation controls share the mode row with the exit button.
+    if (modeBar) {
+      modeBar.insertBefore(toolbar(), modeBar.firstChild);
+    } else {
+      page.appendChild(toolbar());
+    }
     OverviewView.banners(page, state.overview);
 
+    // The summary and allocation cards stay pinned below the topbar while
+    // the category cards scroll underneath, so the edited totals remain
+    // visible during the whole simulation.
+    const pinned = el('div', 'sim-pinned');
     summaryHost = el('div');
-    page.appendChild(summaryHost);
+    pinned.appendChild(summaryHost);
     allocHost = el('div');
-    page.appendChild(allocHost);
+    pinned.appendChild(allocHost);
+    page.appendChild(pinned);
 
     const model = SimModel.build(sim.categories, sim.values);
     const rows = {};
@@ -95,9 +108,6 @@ const SimulateView = (() => {
 
   function toolbar() {
     const bar = el('div', 'sim-toolbar');
-    const hint = el('div', 'hint');
-    bar.appendChild(hint);
-    refs.hint = hint;
 
     const rebalance = el('button', 'btn ghost sim-rebalance-toggle', '调仓模式');
     rebalance.type = 'button';
@@ -195,12 +205,6 @@ const SimulateView = (() => {
 
   function syncToolbar() {
     if (!sim || !refs) return;
-    if (refs.hint) {
-      refs.hint.textContent = sim.rebalance
-        ? '调仓模式：调整其他类别时现金自动反向增减，总金额保持不变；直接调整现金则总额随之变化。'
-        : '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
-          '模拟只在本页计算，不会保存。';
-    }
     if (refs.rebalanceToggle) {
       const on = !!sim.rebalance;
       refs.rebalanceToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -208,9 +212,10 @@ const SimulateView = (() => {
     }
   }
 
-  /** Live summary card, rebuilt from the simulated totals. */
+  /** Live summary card, rebuilt from the simulated totals and their deltas. */
   function renderSummary(model) {
     const total = numOr(model.totalValueCny, 0);
+    const initial = overviewSnapshot || {};
     clearNode(summaryHost);
     summaryHost.appendChild(summaryCardFrom({
       total: model.totalValueCny,
@@ -220,6 +225,12 @@ const SimulateView = (() => {
       portfolioShare: total > 0 ? model.portfolioValueCny / total : null,
       satellite: model.satelliteValueCny,
       satelliteShare: total > 0 ? model.satelliteValueCny / total : null,
+      initial: {
+        total: initial.totalValueCny,
+        dividend: initial.dividendValueCny,
+        portfolio: initial.portfolioValueCny,
+        satellite: initial.satelliteValueCny,
+      },
     }));
   }
 
@@ -229,6 +240,10 @@ const SimulateView = (() => {
     allocHost.appendChild(allocationCard(model.categories, {
       title: '模拟配置',
       onRowClick: function (categoryId) { OverviewView.focusCategory(categoryId); },
+      deltaFor: function (category) {
+        const base = sim.categories.filter(function (c) { return c.id === category.id; })[0];
+        return scenarioDeltaOf(category.valueCny, base ? base.initial : null);
+      },
     }));
   }
 
@@ -267,19 +282,14 @@ const SimulateView = (() => {
    * The percentage is skipped when there is no current amount to divide by.
    */
   function renderDelta(ref, value, initial) {
-    const diff = value - initial;
-    if (Math.abs(diff) < 0.005) {
+    const delta = scenarioDeltaOf(value, initial);
+    if (!delta) {
       ref.delta.textContent = '';
       ref.delta.className = 'sim-delta hidden';
       return;
     }
-    const sign = diff > 0 ? '+' : '-';
-    const amount = sign + '¥' + displayAmount(Math.abs(diff));
-    const percent = initial > 0
-      ? '（' + sign + Fmt.percent(Math.abs(diff) / initial, 1) + '）'
-      : '';
-    ref.delta.textContent = '较当前 ' + amount + percent;
-    ref.delta.className = 'sim-delta ' + (diff > 0 ? 'gain' : 'loss');
+    ref.delta.textContent = '较当前 ' + delta.text;
+    ref.delta.className = 'sim-delta ' + delta.cls;
   }
 
   /** Freezes the track window, the share denominator and the cash anchor for one drag. */
