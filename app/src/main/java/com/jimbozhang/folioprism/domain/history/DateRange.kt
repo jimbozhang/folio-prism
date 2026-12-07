@@ -38,6 +38,16 @@ data class DateRange(val from: LocalDate, val to: LocalDate) {
   /** Whether [shiftForward] would actually move the range. */
   fun canShiftForward(today: LocalDate): Boolean = to.withDayOfMonth(1).plusMonths(1) <= today
 
+  /**
+   * Pulls the range start up to [earliest] (the earliest opening): charts never display days before
+   * the first position was opened. A range lying entirely before [earliest] collapses to its own
+   * last day.
+   */
+  fun clampStart(earliest: LocalDate?): DateRange {
+    if (earliest == null || !from.isBefore(earliest)) return this
+    return DateRange(minOf(earliest, to), to)
+  }
+
   fun label(): String =
       "${from.year}.${from.monthValue}.${from.dayOfMonth}" +
           " ~ ${to.year}.${to.monthValue}.${to.dayOfMonth}"

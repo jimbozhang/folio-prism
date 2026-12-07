@@ -47,6 +47,18 @@ class FormatTest {
   }
 
   @Test
+  fun cnyWanUsesOneDecimal() {
+    assertEquals("¥5.4万", formatCnyWan(BigDecimal("53833.75")))
+    assertEquals("¥1.4万", formatCnyWan(BigDecimal("14000.50")))
+    assertEquals("¥3.6万", formatCnyWan(BigDecimal("35988.65")))
+    assertEquals("¥0.4万", formatCnyWan(BigDecimal("3844.60")))
+    assertEquals("¥5万", formatCnyWan(BigDecimal("50000")))
+    assertEquals("¥1.5亿", formatCnyWan(BigDecimal("150000000")))
+    assertEquals("¥0", formatCnyWan(BigDecimal.ZERO))
+    assertEquals("--", formatCnyWan(null))
+  }
+
+  @Test
   fun quantityKeepsExactDigits() {
     assertEquals("4,000.5", formatQuantity(BigDecimal("4000.5")))
     assertEquals("10,000", formatQuantity(BigDecimal("10000")))

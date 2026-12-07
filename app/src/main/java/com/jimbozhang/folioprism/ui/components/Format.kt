@@ -113,6 +113,27 @@ fun formatCnyCompact(value: BigDecimal?): String {
   return "$sign¥$body"
 }
 
+/**
+ * CNY amount in 万/亿 units with a single decimal, for the home allocation rows where exact amounts
+ * are too wide and steal room from the range bar. Whole-万 values drop the decimal; a zero amount
+ * renders without the unit.
+ */
+fun formatCnyWan(value: BigDecimal?): String {
+  if (value == null) return "--"
+  val abs = value.abs()
+  if (abs.signum() == 0) return "¥0"
+  val sign = if (value.signum() < 0) "-" else ""
+  val body =
+      if (abs >= ONE_HUNDRED_MILLION) {
+        abs.divide(ONE_HUNDRED_MILLION, 1, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toPlainString() + "亿"
+      } else {
+        abs.divide(TEN_THOUSAND, 1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "万"
+      }
+  return "$sign¥$body"
+}
+
 /** Monetary amount in a currency, always with at least two decimal places. */
 fun formatNative(value: BigDecimal?, currency: String): String {
   if (value == null) return "--"

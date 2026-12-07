@@ -68,6 +68,7 @@ import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.components.HoldingRow
 import com.jimbozhang.folioprism.ui.components.formatCny
 import com.jimbozhang.folioprism.ui.components.formatCnyCompact
+import com.jimbozhang.folioprism.ui.components.formatCnyWan
 import com.jimbozhang.folioprism.ui.components.formatNative
 import com.jimbozhang.folioprism.ui.components.formatPercent
 import com.jimbozhang.folioprism.ui.theme.FolioCoral
@@ -284,9 +285,9 @@ private fun OverviewRow(category: CategorySnapshot, scale: Float, onClick: () ->
         modifier = Modifier.weight(1f).height(14.dp),
     )
     Spacer(modifier = Modifier.width(10.dp))
-    Column(modifier = Modifier.width(96.dp), horizontalAlignment = Alignment.End) {
+    Column(modifier = Modifier.width(64.dp), horizontalAlignment = Alignment.End) {
       Text(
-          text = formatCny(category.valueCny),
+          text = formatCnyWan(category.valueCny),
           style = MaterialTheme.typography.bodySmall,
           fontWeight = FontWeight.Medium,
           color = FolioInk,
@@ -341,9 +342,9 @@ private fun SatelliteOverviewRow(category: CategorySnapshot, scale: Float, onCli
         modifier = Modifier.weight(1f).height(14.dp),
     )
     Spacer(modifier = Modifier.width(10.dp))
-    Column(modifier = Modifier.width(96.dp), horizontalAlignment = Alignment.End) {
+    Column(modifier = Modifier.width(64.dp), horizontalAlignment = Alignment.End) {
       Text(
-          text = formatCny(category.valueCny),
+          text = formatCnyWan(category.valueCny),
           style = MaterialTheme.typography.bodySmall,
           fontWeight = FontWeight.Medium,
           color = FolioInk,

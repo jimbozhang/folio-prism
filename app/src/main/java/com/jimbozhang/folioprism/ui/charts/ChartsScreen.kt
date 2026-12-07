@@ -100,13 +100,20 @@ import com.jimbozhang.folioprism.domain.history.DailyFlow
 import com.jimbozhang.folioprism.domain.history.DailyPortfolioValue
 import com.jimbozhang.folioprism.domain.history.DateRange
 import com.jimbozhang.folioprism.domain.history.InstrumentPnl
+import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.Category
 import com.jimbozhang.folioprism.domain.model.CategoryIds
+import com.jimbozhang.folioprism.domain.model.Event
+import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
+import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
+import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
+import com.jimbozhang.folioprism.domain.model.PositionRef
+import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.toCnyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
@@ -161,6 +168,21 @@ private fun ChartType.defaultRange(today: LocalDate): DateRange =
     } else {
       DateRange.yearToDate(today)
     }
+
+/** Every position an event touches, across event kinds. */
+private fun Event.positions(): List<PositionRef> =
+    when (this) {
+      is TransferEvent -> listOfNotNull(from, to, feePosition)
+      is IncomeEvent -> listOfNotNull(destination, source)
+      is ExpenseEvent -> listOfNotNull(position)
+      is ExternalEvent -> listOf(position)
+      is OpeningEvent -> listOf(position)
+      is AdjustmentEvent -> listOf(position)
+    }
+
+/** Whether any position the event touches belongs to [categoryId]. */
+private fun Event.touchesCategory(categoryId: String, data: PortfolioData): Boolean =
+    positions().any { data.instrument(it.instrumentId)?.categoryId == categoryId }
 
 private data class MonthFlow(
     val month: YearMonth,
@@ -217,9 +239,13 @@ fun ChartsScreen(
       }
   val today = LocalDate.now()
   val earliestEvent = remember(data.events) { data.events.minOfOrNull { it.localDate() } }
+  val earliestOpening =
+      remember(data.events) {
+        data.events.filterIsInstance<OpeningEvent>().minOfOrNull { it.localDate() }
+      }
 
   var chart by rememberSaveable(stateSaver = chartTypeSaver) { mutableStateOf(ChartType.ASSETS) }
-  var range by
+  var rawRange by
       rememberSaveable(stateSaver = dateRangeSaver) { mutableStateOf(chart.defaultRange(today)) }
   var showRangePicker by remember { mutableStateOf(false) }
   val orderedCategories =
@@ -228,6 +254,22 @@ fun ChartsScreen(
   // selected category's own curve.
   var assetScopeId by rememberSaveable { mutableStateOf("") }
   val selectedCategory = orderedCategories.firstOrNull { it.id == assetScopeId }
+  // Charts never show days before the displayed scope was opened: the total
+  // view starts at the portfolio's earliest opening, a category view at that
+  // category's own opening (falling back to its earliest event).
+  val scopeStart =
+      remember(data, chart, assetScopeId, earliestOpening) {
+        if (chart != ChartType.ASSETS || assetScopeId.isEmpty()) {
+          earliestOpening
+        } else {
+          val scoped = data.events.filter { it.touchesCategory(assetScopeId, data) }
+          scoped.filterIsInstance<OpeningEvent>().minOfOrNull { it.localDate() }
+              ?: scoped.minOfOrNull { it.localDate() }
+              ?: earliestOpening
+        }
+      }
+  val pickerEarliest = scopeStart ?: earliestEvent
+  val range = rawRange.clampStart(scopeStart)
 
   val monthlyFlows =
       remember(data.events, range, quotes.fxRates) { monthlyFlows(data, quotes.fxRates, range) }
@@ -289,8 +331,8 @@ fun ChartsScreen(
           // range is still the open chart's default (i.e. the user has
           // not customized it), adopt the selected chart's default;
           // otherwise keep the user's choice.
-          if (range == chart.defaultRange(today)) {
-            range = selected.defaultRange(today)
+          if (rawRange == chart.defaultRange(today)) {
+            rawRange = selected.defaultRange(today)
           }
           chart = selected
         },
@@ -380,7 +422,8 @@ fun ChartsScreen(
       ChartRangeBar(
           range = range,
           today = today,
-          onShift = { range = it },
+          earliestStart = scopeStart,
+          onShift = { rawRange = it },
           onPick = { showRangePicker = true },
       )
     }
@@ -390,10 +433,10 @@ fun ChartsScreen(
     DateRangePickerDialog(
         initial = range,
         today = today,
-        earliest = earliestEvent,
+        earliest = pickerEarliest,
         onDismiss = { showRangePicker = false },
         onConfirm = {
-          range = it
+          rawRange = it
           showRangePicker = false
         },
     )
@@ -566,6 +609,7 @@ private fun ChartHeader(
 private fun ChartRangeBar(
     range: DateRange,
     today: LocalDate,
+    earliestStart: LocalDate?,
     onShift: (DateRange) -> Unit,
     onPick: () -> Unit,
 ) {
@@ -577,7 +621,7 @@ private fun ChartRangeBar(
       RangeArrowButton(
           icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
           contentDescription = "上一区间",
-          enabled = true,
+          enabled = earliestStart == null || range.from.isAfter(earliestStart),
           onClick = { onShift(range.shiftBack()) },
       )
       Row(
