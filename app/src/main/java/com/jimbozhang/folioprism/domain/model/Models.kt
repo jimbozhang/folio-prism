@@ -99,7 +99,19 @@ data class QuoteSettings(
     val maxConcurrency: Int = 6,
 )
 
-@Serializable data class ChartSettings(val defaultRange: String = "YTD")
+/**
+ * Chart defaults. [defaultFrom] is a "yyyy-MM-dd" string; null means the built-in defaults
+ * (year-to-date, or month-to-date for category P&L).
+ */
+@Serializable
+data class ChartSettings(
+    val defaultFrom: String? = null,
+    /**
+     * Legacy key from earlier data files (always "YTD"); deserialized for compatibility but
+     * never read. Stays off the wire once dropped: encoding skips defaults.
+     */
+    @SerialName("defaultRange") val legacyDefaultRange: String = "YTD",
+)
 
 @Serializable
 data class Settings(

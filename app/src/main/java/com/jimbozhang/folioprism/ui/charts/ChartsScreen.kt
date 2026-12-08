@@ -160,14 +160,15 @@ private enum class ChartType(
 }
 
 /**
- * The range a chart opens with: category P&L starts from the first day of the current month, all
- * other charts from the first day of the current year.
+ * The range a chart opens with: the user's default start date from the settings when set, otherwise
+ * category P&L starts from the first day of the current month and all other charts from the first
+ * day of the current year.
  */
-private fun ChartType.defaultRange(today: LocalDate): DateRange =
-    if (this == ChartType.CATEGORY_PNL) {
-      DateRange.monthToDate(today)
-    } else {
-      DateRange.yearToDate(today)
+private fun ChartType.defaultRange(today: LocalDate, defaultFrom: LocalDate?): DateRange =
+    when {
+      defaultFrom != null -> DateRange(defaultFrom, today)
+      this == ChartType.CATEGORY_PNL -> DateRange.monthToDate(today)
+      else -> DateRange.yearToDate(today)
     }
 
 /** Every position an event touches, across event kinds. */
@@ -214,6 +215,9 @@ private val dateRangeSaver =
         restore = { DateRange(LocalDate.ofEpochDay(it[0]), LocalDate.ofEpochDay(it[1])) },
     )
 
+private val localDateSaver =
+    Saver<LocalDate?, String> (save = { it?.toString() ?: "" }, restore = { if (it.isEmpty()) null else LocalDate.parse(it) })
+
 /** Survives the merge of the old CATEGORY_ASSETS tab into ASSETS. */
 private val chartTypeSaver =
     Saver<ChartType, String>(
@@ -246,8 +250,29 @@ fun ChartsScreen(
       }
 
   var chart by rememberSaveable(stateSaver = chartTypeSaver) { mutableStateOf(ChartType.ASSETS) }
+  // The user's default start date from the settings; a missing or malformed value keeps the
+  // built-in defaults.
+  val defaultFrom =
+      remember(data.settings.charts) {
+        data.settings.charts.defaultFrom?.let { s ->
+          runCatching { LocalDate.parse(s) }.getOrNull()
+        }
+      }
   var rawRange by
-      rememberSaveable(stateSaver = dateRangeSaver) { mutableStateOf(chart.defaultRange(today)) }
+      rememberSaveable(stateSaver = dateRangeSaver) {
+        mutableStateOf(chart.defaultRange(today, defaultFrom))
+      }
+  // Which default start date [rawRange] was derived from; null once the user picks a range
+  // manually. When it holds an old settings value, the range still reflects the former
+  // default and is re-derived from the current one when this page comes back.
+  var rangeFromDefault by
+      rememberSaveable(stateSaver = localDateSaver) { mutableStateOf(defaultFrom) }
+  LaunchedEffect(Unit) {
+    if (rangeFromDefault != null && rangeFromDefault != defaultFrom) {
+      rawRange = chart.defaultRange(today, defaultFrom)
+      rangeFromDefault = defaultFrom
+    }
+  }
   var showRangePicker by remember { mutableStateOf(false) }
   val orderedCategories =
       remember(data.settings.categories) { data.settings.categories.sortedBy { it.order } }
@@ -362,8 +387,9 @@ fun ChartsScreen(
           // range is still the open chart's default (i.e. the user has
           // not customized it), adopt the selected chart's default;
           // otherwise keep the user's choice.
-          if (rawRange == chart.defaultRange(today)) {
-            rawRange = selected.defaultRange(today)
+          if (rawRange == chart.defaultRange(today, defaultFrom)) {
+            rawRange = selected.defaultRange(today, defaultFrom)
+            rangeFromDefault = defaultFrom
           }
           chart = selected
         },
@@ -469,7 +495,10 @@ fun ChartsScreen(
           range = range,
           today = today,
           earliestStart = scopeStart,
-          onShift = { rawRange = it },
+          onShift = {
+            rawRange = it
+            rangeFromDefault = null
+          },
           onPick = { showRangePicker = true },
       )
     }
@@ -483,6 +512,7 @@ fun ChartsScreen(
         onDismiss = { showRangePicker = false },
         onConfirm = {
           rawRange = it
+          rangeFromDefault = null
           showRangePicker = false
         },
     )

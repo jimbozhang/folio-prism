@@ -1,6 +1,7 @@
 package com.jimbozhang.folioprism.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,9 +17,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Diamond
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -36,13 +39,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.web.WebDataService
 import com.jimbozhang.folioprism.data.web.WebDataUiState
+import com.jimbozhang.folioprism.domain.model.ChartSettings
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.platform.storage.StoragePaths
+import com.jimbozhang.folioprism.ui.components.SingleDatePickerDialog
 import com.jimbozhang.folioprism.ui.theme.FolioBlue
 import com.jimbozhang.folioprism.ui.theme.FolioDivider
 import com.jimbozhang.folioprism.ui.theme.FolioGold
 import com.jimbozhang.folioprism.ui.theme.FolioGreen
+import com.jimbozhang.folioprism.ui.theme.FolioMuted
+import java.time.LocalDate
 
 private enum class SettingsPage {
   MAIN,
@@ -129,6 +136,24 @@ fun SettingsScreen(
       }
     }
 
+    item {
+      val defaultFrom =
+          data.settings.charts.defaultFrom?.let { s ->
+            runCatching { LocalDate.parse(s) }.getOrNull()
+          }
+      ChartsSettingsCard(
+          defaultFrom = defaultFrom,
+          onSetDefaultFrom = { date ->
+            onUpdateData {
+              it.copy(
+                  settings =
+                      it.settings.copy(charts = ChartSettings(defaultFrom = date?.toString()))
+              )
+            }
+          },
+      )
+    }
+
     item { WebDataCard() }
 
     item {
@@ -180,6 +205,60 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
       Spacer(modifier = Modifier.height(4.dp))
       content()
     }
+  }
+}
+
+/**
+ * The user's default start date for charts, with a way to clear it back to the built-in defaults.
+ */
+@Composable
+private fun ChartsSettingsCard(
+    defaultFrom: LocalDate?,
+    onSetDefaultFrom: (LocalDate?) -> Unit,
+) {
+  var showPicker by remember { mutableStateOf(false) }
+  val today = LocalDate.now()
+  SettingsCard("图表") {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .clickable(onClick = { showPicker = true })
+                .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "默认起始日期", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text =
+                defaultFrom?.let { "${it.year} 年 ${it.monthValue} 月 ${it.dayOfMonth} 日" }
+                    ?: "未设置（资产走势自本年，类别盈亏自本月）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Icon(
+          imageVector = Icons.Outlined.ExpandMore,
+          contentDescription = null,
+          tint = FolioMuted,
+      )
+    }
+    if (defaultFrom != null) {
+      Text(
+          text = "恢复默认",
+          style = MaterialTheme.typography.bodySmall,
+          color = FolioGold,
+          modifier =
+              Modifier.clickable(onClick = { onSetDefaultFrom(null) }).padding(vertical = 6.dp),
+      )
+    }
+  }
+  if (showPicker) {
+    SingleDatePickerDialog(
+        initial = defaultFrom ?: today,
+        maxDate = today,
+        onDismiss = { showPicker = false },
+        onSelected = { onSetDefaultFrom(it) },
+    )
   }
 }
 
