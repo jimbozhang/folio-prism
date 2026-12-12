@@ -173,6 +173,11 @@ data class Instrument(
     val quote: QuoteConfig = QuoteConfig(),
     val precision: Precision = Precision(),
     val currencyExposure: String = "auto",
+    /**
+     * The instrument's own institution (fund company, issuer, …) as free text. Used only by the
+     * instrument-institution distribution card; blank means unset.
+     */
+    val institutionName: String = "",
     val notes: String = "",
 )
 

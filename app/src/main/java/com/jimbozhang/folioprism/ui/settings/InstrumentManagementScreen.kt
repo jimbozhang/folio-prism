@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.CurrencyExchange
@@ -203,6 +204,7 @@ private fun InstrumentFormDialog(
 ) {
   var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "") }
   var code by remember(initial?.id) { mutableStateOf(initial?.code ?: "") }
+  var institutionName by remember(initial?.id) { mutableStateOf(initial?.institutionName ?: "") }
   var categoryId by
       remember(initial?.id) {
         mutableStateOf(initial?.categoryId ?: categories.firstOrNull()?.id ?: "")
@@ -285,6 +287,7 @@ private fun InstrumentFormDialog(
                                   quantityDecimals.toIntOrNull()?.coerceIn(0, 8) ?: 2,
                           ),
                       currencyExposure = exposure,
+                      institutionName = institutionName.trim(),
                       notes = notes.trim(),
                   )
               )
@@ -373,6 +376,14 @@ private fun InstrumentFormDialog(
             style = MaterialTheme.typography.bodySmall,
             color = FolioCoral,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        )
+      }
+      FormDivider()
+      FormRow(icon = Icons.Outlined.AccountBalance, iconTint = FolioGold, label = "标的机构") {
+        InlineTextField(
+            value = institutionName,
+            onValueChange = { institutionName = it },
+            placeholder = "可为空，如 南方基金",
         )
       }
       FormDivider()

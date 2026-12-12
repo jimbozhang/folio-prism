@@ -110,6 +110,7 @@ import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
+import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
@@ -335,6 +336,14 @@ fun ChartsScreen(
       remember(positions, snapshot.positionValues, data.instruments) {
         holdingsByInstitution(data, positions, snapshot.positionValues)
       }
+  val instrumentInstitutionRows =
+      remember(snapshot.positionValues, data.instruments) {
+        instrumentInstitutionRows(snapshot.positionValues, data)
+      }
+  val instrumentInstitutionHoldings =
+      remember(positions, snapshot.positionValues, data.instruments) {
+        holdingsByInstrumentInstitution(data, positions, snapshot.positionValues)
+      }
   val currencyRows = remember(snapshot.currencyValues) { currencyRows(snapshot) }
 
   val quotesFingerprint = remember(quotes) { quotesFingerprint(quotes) }
@@ -474,13 +483,22 @@ fun ChartsScreen(
                 instrumentColors = dividendInstrumentColors,
             )
 
-        ChartType.INSTITUTIONS ->
-            distributionContent(
-                title = "机构分布",
-                rows = institutionRows,
-                total = snapshot.totalValueCny,
-                holdings = institutionHoldings,
-            )
+        ChartType.INSTITUTIONS -> {
+          distributionContent(
+              title = "托管机构",
+              rows = institutionRows,
+              total = snapshot.totalValueCny,
+              holdings = institutionHoldings,
+              showHeader = true,
+          )
+          distributionContent(
+              title = "发行机构",
+              rows = instrumentInstitutionRows,
+              total = snapshot.totalValueCny,
+              holdings = instrumentInstitutionHoldings,
+              showHeader = true,
+          )
+        }
 
         ChartType.CURRENCIES ->
             distributionContent(
@@ -1889,14 +1907,20 @@ private fun LazyListScope.distributionContent(
     rows: List<DistributionRowData>,
     total: BigDecimal,
     holdings: Map<String, List<InstitutionHolding>>? = null,
+    showHeader: Boolean = false,
 ) {
   item {
     if (rows.isEmpty()) {
-      EmptyBlock("暂无$title 数据。")
+      EmptyBlock("暂无${title}数据。")
     } else {
       // Which row is expanded; only used when drill-down details exist.
       var expandedId by remember { mutableStateOf<String?>(null) }
       WhiteBlock {
+        if (showHeader) {
+          Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+            SectionTitle(title)
+          }
+        }
         rows.forEachIndexed { index, row ->
           if (index > 0) {
             HorizontalDivider(color = FolioDivider)
@@ -2000,7 +2024,7 @@ enum class FlowMarkerMode {
   /** No markers. */
   NONE,
 
-  /** Mark capital flows, but leave days whose only movement is a dividend unmarked. */
+  /** Mark capital flows, but leave dividends and dividends passed straight out unmarked. */
   EX_DIVIDENDS,
 
   /** Mark every flow, dividends included. */
@@ -2027,9 +2051,12 @@ enum class FlowMarkerMode {
  * One arrow marker per day with a non-market change, keyed by date, or empty when [markerMode] is
  * [FlowMarkerMode.NONE]. For a single category any money arriving (from outside or from another
  * category) is an inflow, so no separate "reallocation" marker is needed; the total curve only
- * counts money crossing the portfolio boundary, where the two legs of a dividend cancel out and
- * never get marked. A day whose entries merely cancel — such as a dividend offset by an opposite
- * flow — carries no marker either.
+ * counts money crossing the portfolio boundary, where the two legs of a dividend cancel out — a
+ * dividend is market income, never an external inflow, so the total curve never marks one.
+ *
+ * "Exclude dividends" drops the dividend legs themselves, and also the outflow that is a dividend
+ * being passed straight out again: when a scope receives a dividend and transfers out at least
+ * that much on the same day, that portion of the outflow is dividend money leaving, not capital.
  */
 internal fun flowMarkerValues(
     flows: List<DailyFlow>,
@@ -2042,50 +2069,80 @@ internal fun flowMarkerValues(
   val excludeDividends = markerMode == FlowMarkerMode.EX_DIVIDENDS
   return flows
       .mapNotNull { flow ->
-        if (categoryId == null) {
-          val net = flow.netTotal
-          if (net.signum() == 0) null else flow.date to net
-        } else {
-          val external = flow.externalByCategory[categoryId] ?: BigDecimal.ZERO
-          val internal = flow.internalByCategory[categoryId] ?: BigDecimal.ZERO
-          val dividend =
-              if (excludeDividends) {
-                flow.dividendByCategory[categoryId] ?: BigDecimal.ZERO
-              } else {
-                BigDecimal.ZERO
-              }
-          // The dividend leg rides inside the internal entries for a category
-          // and inside the folded external entry for a holding; drop it from
-          // the leg that carries it.
-          val hasInternal = flow.internalByCategory.containsKey(categoryId)
-          val internalEx = if (hasInternal) internal - dividend else internal
-          val externalEx = if (hasInternal) external else external - dividend
-          val net = externalEx + internalEx
-          val anyChange = externalEx.signum() != 0 || internalEx.signum() != 0
-          // A dividend that only offsets an opposite flow of the same day is
-          // not a flow of its own: the entries cancel, so the day stays
-          // unmarked. Without dividends in play the fallback below still
-          // picks a direction for other same-day cancellations.
-          val dividendOffset =
-              !excludeDividends &&
-                  net.signum() == 0 &&
-                  flow.dividendByCategory.containsKey(categoryId)
-          if (!anyChange || dividendOffset) {
-            null
-          } else {
-            // Same-day opposite entries cancel in the net; fall back to a
-            // single leg so the day still shows a direction.
-            val direction =
-                when {
-                  net.signum() != 0 -> net
-                  flow.externalByCategory.containsKey(categoryId) -> externalEx
-                  else -> internalEx
-                }
-            flow.date to direction
-          }
-        }
+        markerFor(flow, categoryId, excludeDividends)?.let { flow.date to it }
       }
       .toMap()
+}
+
+/** The day's marker value for the scope, or null when the day carries none. */
+private fun markerFor(
+    flow: DailyFlow,
+    categoryId: String?,
+    excludeDividends: Boolean,
+): BigDecimal? {
+  if (categoryId == null) {
+    // Dividends received anywhere this day, from either leg map so that
+    // same-category dividends count too.
+    val dividendIn =
+        flow.dividendByPosition.values.fold(BigDecimal.ZERO) { acc, value ->
+          if (value.signum() > 0) acc.add(value) else acc
+        }
+    val grossOutflow =
+        flow.externalByCategory.values.fold(BigDecimal.ZERO) { acc, value ->
+          if (value.signum() < 0) acc.subtract(value) else acc
+        }
+    val funded =
+        if (excludeDividends && dividendIn.signum() > 0 && grossOutflow >= dividendIn) {
+          dividendIn
+        } else {
+          BigDecimal.ZERO
+        }
+    val net = flow.netTotal.add(funded)
+    return if (net.signum() == 0) null else net
+  }
+  val external = flow.externalByCategory[categoryId] ?: BigDecimal.ZERO
+  val internal = flow.internalByCategory[categoryId] ?: BigDecimal.ZERO
+  if (!excludeDividends) {
+    val net = external.add(internal)
+    return when {
+      external.signum() == 0 && internal.signum() == 0 -> null
+      net.signum() != 0 -> net
+      // Same-day opposite entries cancel in the net; fall back to a single
+      // leg so the day still shows a direction.
+      external.signum() != 0 -> external
+      else -> internal
+    }
+  }
+  val dividendLeg = flow.dividendByCategory[categoryId] ?: BigDecimal.ZERO
+  // The dividend leg rides inside the internal entries for a category and
+  // inside the folded external entry for a holding; split it out.
+  val hasInternal = flow.internalByCategory.containsKey(categoryId)
+  var externalRest = if (hasInternal) external else external.subtract(dividendLeg)
+  var internalRest = if (hasInternal) internal.subtract(dividendLeg) else internal
+  val dividendIn = if (dividendLeg.signum() > 0) dividendLeg else BigDecimal.ZERO
+  // A dividend received here and passed straight out again in full on the
+  // same day: that portion of the outflow is dividend money leaving, not a
+  // capital flow. Take it off the day's outflows, external legs first.
+  val otherOutflow =
+      externalRest.min(BigDecimal.ZERO).abs().add(internalRest.min(BigDecimal.ZERO).abs())
+  if (dividendIn.signum() > 0 && otherOutflow >= dividendIn) {
+    var remaining = dividendIn
+    if (externalRest.signum() < 0) {
+      val take = remaining.min(externalRest.abs())
+      externalRest = externalRest.add(take)
+      remaining = remaining.subtract(take)
+    }
+    if (remaining.signum() > 0 && internalRest.signum() < 0) {
+      internalRest = internalRest.add(remaining.min(internalRest.abs()))
+    }
+  }
+  val net = externalRest.add(internalRest)
+  return when {
+    externalRest.signum() == 0 && internalRest.signum() == 0 -> null
+    net.signum() != 0 -> net
+    externalRest.signum() != 0 -> externalRest
+    else -> internalRest
+  }
 }
 
 /**
@@ -3125,19 +3182,16 @@ private fun categoryIcon(categoryId: String): ImageVector =
       else -> Icons.AutoMirrored.Outlined.ShowChart
     }
 
+private val distributionPalette =
+    listOf(FolioGold, FolioCoral, Color(0xFF0984E3), Color(0xFF6C5CE7), FolioGreen, Color(0xFFB2BEC3))
+
+/** Row name for instruments whose 标的机构 is empty. */
+internal const val UNSET_INSTRUMENT_INSTITUTION = "未设置机构"
+
 private fun institutionRows(
     snapshot: PortfolioSnapshot,
     data: PortfolioData,
 ): List<DistributionRowData> {
-  val palette =
-      listOf(
-          FolioGold,
-          FolioCoral,
-          Color(0xFF0984E3),
-          Color(0xFF6C5CE7),
-          FolioGreen,
-          Color(0xFFB2BEC3),
-      )
   // Institutions without any current value are noise in the distribution.
   val withNames =
       snapshot.brokerValues
@@ -3149,25 +3203,61 @@ private fun institutionRows(
           }
           .sortedByDescending { it.third }
   return withNames.mapIndexed { index, (id, name, value) ->
-    DistributionRowData(id, name, value, palette[index % palette.size])
+    DistributionRowData(id, name, value, distributionPalette[index % distributionPalette.size])
   }
 }
 
 /**
- * Per-institution position detail for the 机构分布 drill-down: each held instrument with its quantity
- * (in the instrument's own unit) and current CNY value. Zero-quantity positions are noise; cash
- * positions carry no quantity display, only their value.
+ * Current value grouped by each instrument's own institution (fund company, issuer, …), largest
+ * first. Instruments without an institution name gather under [UNSET_INSTRUMENT_INSTITUTION];
+ * positions that cannot be priced are left out.
  */
-private fun holdingsByInstitution(
+internal fun instrumentInstitutionValues(
+    positionValues: Map<PositionKey, BigDecimal?>,
+    data: PortfolioData,
+): Map<String, BigDecimal> {
+  val totals = linkedMapOf<String, BigDecimal>()
+  positionValues.forEach { (key, value) ->
+    if (value == null) return@forEach
+    val instrument = data.instrument(key.instrumentId) ?: return@forEach
+    val name = instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
+    totals[name] = (totals[name] ?: BigDecimal.ZERO).add(value)
+  }
+  return totals.entries
+      .filter { (_, value) -> value.signum() != 0 }
+      .sortedByDescending { it.value }
+      .associate { it.key to it.value }
+}
+
+private fun instrumentInstitutionRows(
+    positionValues: Map<PositionKey, BigDecimal?>,
+    data: PortfolioData,
+): List<DistributionRowData> =
+    instrumentInstitutionValues(positionValues, data).entries.mapIndexed { index, entry ->
+      DistributionRowData(
+          id = entry.key,
+          name = entry.key,
+          value = entry.value,
+          color = distributionPalette[index % distributionPalette.size],
+      )
+    }
+
+/**
+ * Per-group position detail for the distribution drill-downs: each held instrument with its
+ * quantity (in the instrument's own unit) and current CNY value. Zero-quantity positions are noise;
+ * cash positions carry no quantity display, only their value.
+ */
+private fun holdingsGrouped(
     data: PortfolioData,
     positions: Map<PositionKey, BigDecimal>,
     positionValues: Map<PositionKey, BigDecimal?>,
+    groupOf: (PositionKey, Instrument) -> String,
 ): Map<String, List<InstitutionHolding>> {
   return positions
       .filter { (_, quantity) -> quantity.signum() != 0 }
       .mapNotNull { (key, quantity) ->
         val instrument = data.instrument(key.instrumentId) ?: return@mapNotNull null
-        key.institutionId to
+        groupOf(key, instrument) to
             InstitutionHolding(
                 name = instrument.name,
                 quantity = quantity,
@@ -3186,6 +3276,24 @@ private fun holdingsByInstitution(
             )
       }
 }
+
+/** Per-institution position detail for the 机构分布 drill-down. */
+private fun holdingsByInstitution(
+    data: PortfolioData,
+    positions: Map<PositionKey, BigDecimal>,
+    positionValues: Map<PositionKey, BigDecimal?>,
+): Map<String, List<InstitutionHolding>> =
+    holdingsGrouped(data, positions, positionValues) { key, _ -> key.institutionId }
+
+/** Per-instrument-institution position detail for the 标的机构分布 drill-down. */
+private fun holdingsByInstrumentInstitution(
+    data: PortfolioData,
+    positions: Map<PositionKey, BigDecimal>,
+    positionValues: Map<PositionKey, BigDecimal?>,
+): Map<String, List<InstitutionHolding>> =
+    holdingsGrouped(data, positions, positionValues) { _, instrument ->
+      instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
+    }
 
 private fun currencyRows(snapshot: PortfolioSnapshot): List<DistributionRowData> {
   val colors =

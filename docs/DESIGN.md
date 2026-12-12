@@ -174,6 +174,7 @@ app/src/main/assets/web/   Web 工作台静态资源（HTML/CSS/JS）
 | precision.priceDecimals | int | 单价显示/保存精度 |
 | precision.quantityDecimals | int | 数量/份额精度 |
 | currencyExposure | `auto` \| `CNY` \| `USD` \| `HKD` \| `PHYSICAL_GOLD` | 币种分布图覆盖；默认 auto |
+| institutionName | string | 标的机构（基金公司/发行人/「个股」等），自由文本，可为空；仅用于标的机构分布图 |
 | notes | string | 备注 |
 
 **现金标的**：`kind=cash`。数量字段表示原币金额；估值 `valueCNY = quantity × fx(currency→CNY)`；CNY 的 fx=1；CNH 在 v1 视作 CNY（fx=1）。现金标的可以是 `CNY`、`USD`、`HKD`、`CNH`，也可以是现金类产品（活钱宝、美元定期），只要 `kind=cash` 且 `quote.mode=none` 或 `manual`。
@@ -520,7 +521,9 @@ P&L_total = Σ P&L_category(c)   （只对可计算的类别求和）
 
 ### 4.9 机构/币种分布
 
-- 机构分布：按 `institutionId` 汇总当前 `valueCNY`；显示 `chartAlias ?: name`；金额为 0 的机构不显示。
+- 页面「机构分布」包含上下两张卡片：上为「托管机构」，下为「发行机构」。
+- 托管机构：按 `institutionId` 汇总当前 `valueCNY`；显示 `chartAlias ?: name`；金额为 0 的机构不显示。
+- 发行机构：按标的的 `institutionName` 汇总当前 `valueCNY`（同一基金公司跨托管机构合并）；`institutionName` 为空的标的归入「未设置机构」；金额为 0 不显示；可在设置→标的管理中设置或留空。
 - 币种分布：
   - 默认：`currencyExposure=auto` 时按标的 `currency`；CNH 归入 CNY；
   - 黄金默认归入 CNY；用户可把某黄金标的设为 `PHYSICAL_GOLD`；

@@ -74,8 +74,9 @@ data class DailyFlow(
      * The dividend part of the day's flows, positive = toward the category (or position).
      * [dividendByCategory] is the dividend subset of [internalByCategory] (cross-category dividends
      * only); [dividendByPosition] is the dividend subset of [positionFlows]. The chart's
-     * "exclude dividends" marker mode subtracts these legs so a day whose only movement is a
-     * dividend carries no marker.
+     * "exclude dividends" marker mode subtracts these legs, and also the part of the day's outflow
+     * that is a dividend transferred straight back out, so dividend pass-through days stay
+     * unmarked.
      */
     val dividendByCategory: Map<String, BigDecimal> = emptyMap(),
     val dividendByPosition: Map<PositionKey, BigDecimal> = emptyMap(),
