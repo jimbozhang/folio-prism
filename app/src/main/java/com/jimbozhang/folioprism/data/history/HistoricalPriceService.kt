@@ -21,6 +21,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -122,6 +123,17 @@ class HistoricalPriceService(
                 when (source) {
                   HistorySource.FUND -> fetchFundHistory(instrument, fetchFrom, to)
                   HistorySource.TENCENT -> fetchTencentHistory(instrument, fetchFrom, to)
+                  HistorySource.EASTMONEY_KLINE ->
+                      try {
+                          fetchEastMoneyKline(instrument, fetchFrom, to)
+                      } catch (e: CancellationException) {
+                          throw e
+                      } catch (e: Exception) {
+                          // Eastmoney unreachable or empty for this code: fall
+                          // back to the tencent kline so the bond still gets
+                          // whatever sparse data that source has.
+                          fetchTencentHistory(instrument, fetchFrom, to)
+                      }
                   HistorySource.US_SINA -> fetchSinaUsHistory(instrument, fetchFrom, to)
                   HistorySource.GOLD_SINA -> fetchSinaGoldHistory(fetchFrom, to)
                   else -> error("unexpected history source: $source")
@@ -333,8 +345,11 @@ class HistoricalPriceService(
       "fund",
       "fundbatch" -> return HistorySource.FUND
       "tencentetf",
-      "etf",
-      "bond" -> return HistorySource.TENCENT
+      "etf" -> return HistorySource.TENCENT
+      // Exchange bonds: Tencent's kline has almost no history coverage for
+      // them (often a single bar), which left bond curves interpolated from
+      // transaction prices; Eastmoney's stock kline has the full daily series.
+      "bond" -> return HistorySource.EASTMONEY_KLINE
       "tencentus",
       "us" -> return HistorySource.US_SINA
       "tencenthk",
@@ -380,6 +395,43 @@ class HistoricalPriceService(
     }
     if (prices.isEmpty()) error("no fund NAV in range")
     return HistoricalSeries(prices, "eastmoney fund history")
+  }
+
+  /**
+   * Daily closes of an exchange-traded instrument from Eastmoney's stock kline
+   * API. Unadjusted (fqt=0) closes are used: the flow-adjusted index treats
+   * income events as position outflows, so the price series must keep the
+   * ex-date movement visible instead of smoothing it away.
+   */
+  private suspend fun fetchEastMoneyKline(
+      instrument: Instrument,
+      from: LocalDate,
+      to: LocalDate,
+  ): HistoricalSeries {
+    val market = if (instrument.code.startsWith("1")) "0" else "1"
+    val secid = "$market.${instrument.code}"
+    val url =
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get" +
+            "?secid=$secid" +
+            "&fields1=f1,f2,f3,f4,f5,f6" +
+            "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61" +
+            "&klt=101&fqt=0" +
+            "&beg=${from.format(DateTimeFormatter.BASIC_ISO_DATE)}" +
+            "&end=${to.format(DateTimeFormatter.BASIC_ISO_DATE)}"
+    val root = parseObject(getWithRetry(url))
+    val klines = root.obj("data")?.let { it["klines"] } as? JsonArray ?: error("kline array missing")
+    val prices = linkedMapOf<LocalDate, BigDecimal>()
+    klines.forEach { element ->
+      val row = (element as? JsonPrimitive)?.content ?: return@forEach
+      // Each row is "date,open,close,high,low,volume,amount,..." per fields2.
+      val parts = row.split(',')
+      if (parts.size < 3) return@forEach
+      val date = runCatching { LocalDate.parse(parts[0]) }.getOrNull() ?: return@forEach
+      val close = parts[2].toBigDecimalOrNull() ?: return@forEach
+      if (!date.isBefore(from) && !date.isAfter(to)) prices[date] = close
+    }
+    if (prices.isEmpty()) error("no eastmoney kline in range")
+    return HistoricalSeries(prices, "eastmoney kline ($secid)")
   }
 
   private fun tencentKlineKey(instrument: Instrument): String =
@@ -500,6 +552,7 @@ class HistoricalPriceService(
     MANUAL,
     FUND,
     TENCENT,
+    EASTMONEY_KLINE,
     US_SINA,
     GOLD_SINA,
     UNKNOWN,

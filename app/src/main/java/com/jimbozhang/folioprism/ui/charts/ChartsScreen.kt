@@ -120,6 +120,7 @@ import com.jimbozhang.folioprism.domain.money.toCnyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.HistoryUiState
 import com.jimbozhang.folioprism.ui.components.DateRangePickerDialog
+import com.jimbozhang.folioprism.ui.components.FolioModeChip
 import com.jimbozhang.folioprism.ui.components.HoldingRow
 import com.jimbozhang.folioprism.ui.components.RangeArrowButton
 import com.jimbozhang.folioprism.ui.components.formatCashCny
@@ -696,7 +697,14 @@ private fun scopeStreams(
         val key = positionFlowKey(position)
         result.dailyFlows.mapNotNull { flow ->
           flow.positionFlows[position]?.let { amount ->
-            DailyFlow(date = flow.date, externalByCategory = mapOf(key to amount))
+            val dividend = flow.dividendByPosition[position]
+            DailyFlow(
+                date = flow.date,
+                externalByCategory = mapOf(key to amount),
+                // Keep the dividend leg identifiable: a holding's folded flow
+                // carries it inside the external entry.
+                dividendByCategory = if (dividend != null) mapOf(key to dividend) else emptyMap(),
+            )
           }
         }
       } else {
@@ -1987,10 +1995,105 @@ private fun HistorySummary(
   }
 }
 
+/** How the asset curve's flow markers treat dividend income. */
+enum class FlowMarkerMode {
+  /** No markers. */
+  NONE,
+
+  /** Mark capital flows, but leave days whose only movement is a dividend unmarked. */
+  EX_DIVIDENDS,
+
+  /** Mark every flow, dividends included. */
+  ALL,
+  ;
+
+  /** The label the cycling marker button wears while in this mode. */
+  val label: String
+    get() = when (this) {
+      NONE -> "无标记"
+      EX_DIVIDENDS -> "剔除分红"
+      ALL -> "全部"
+    }
+
+  /** The mode the cycling marker button steps to from this one. */
+  fun cycled(): FlowMarkerMode = when (this) {
+    NONE -> EX_DIVIDENDS
+    EX_DIVIDENDS -> ALL
+    ALL -> NONE
+  }
+}
+
+/**
+ * One arrow marker per day with a non-market change, keyed by date, or empty when [markerMode] is
+ * [FlowMarkerMode.NONE]. For a single category any money arriving (from outside or from another
+ * category) is an inflow, so no separate "reallocation" marker is needed; the total curve only
+ * counts money crossing the portfolio boundary, where the two legs of a dividend cancel out and
+ * never get marked. A day whose entries merely cancel — such as a dividend offset by an opposite
+ * flow — carries no marker either.
+ */
+internal fun flowMarkerValues(
+    flows: List<DailyFlow>,
+    categoryId: String?,
+    markerMode: FlowMarkerMode,
+): Map<LocalDate, BigDecimal> {
+  if (markerMode == FlowMarkerMode.NONE) {
+    return emptyMap()
+  }
+  val excludeDividends = markerMode == FlowMarkerMode.EX_DIVIDENDS
+  return flows
+      .mapNotNull { flow ->
+        if (categoryId == null) {
+          val net = flow.netTotal
+          if (net.signum() == 0) null else flow.date to net
+        } else {
+          val external = flow.externalByCategory[categoryId] ?: BigDecimal.ZERO
+          val internal = flow.internalByCategory[categoryId] ?: BigDecimal.ZERO
+          val dividend =
+              if (excludeDividends) {
+                flow.dividendByCategory[categoryId] ?: BigDecimal.ZERO
+              } else {
+                BigDecimal.ZERO
+              }
+          // The dividend leg rides inside the internal entries for a category
+          // and inside the folded external entry for a holding; drop it from
+          // the leg that carries it.
+          val hasInternal = flow.internalByCategory.containsKey(categoryId)
+          val internalEx = if (hasInternal) internal - dividend else internal
+          val externalEx = if (hasInternal) external else external - dividend
+          val net = externalEx + internalEx
+          val anyChange = externalEx.signum() != 0 || internalEx.signum() != 0
+          // A dividend that only offsets an opposite flow of the same day is
+          // not a flow of its own: the entries cancel, so the day stays
+          // unmarked. Without dividends in play the fallback below still
+          // picks a direction for other same-day cancellations.
+          val dividendOffset =
+              !excludeDividends &&
+                  net.signum() == 0 &&
+                  flow.dividendByCategory.containsKey(categoryId)
+          if (!anyChange || dividendOffset) {
+            null
+          } else {
+            // Same-day opposite entries cancel in the net; fall back to a
+            // single leg so the day still shows a direction.
+            val direction =
+                when {
+                  net.signum() != 0 -> net
+                  flow.externalByCategory.containsKey(categoryId) -> externalEx
+                  else -> internalEx
+                }
+            flow.date to direction
+          }
+        }
+      }
+      .toMap()
+}
+
 /**
  * The asset curve with its display toggles and flow markers. The flow toggle reads unselected while
- * the curve excludes flows (the default view). [onProbe] reports the day under the user's finger
- * while it touches the curve, and null when it lifts.
+ * the curve excludes flows (the default view); one cycling button steps through the marker modes,
+ * starting at [FlowMarkerMode.NONE].
+ * [onProbe] reports the day under the user's finger while it touches the curve, and null when it
+ * lifts.
  */
 @Composable
 private fun AssetChartSection(
@@ -2001,7 +2104,7 @@ private fun AssetChartSection(
     onProbe: (ChartProbe?) -> Unit,
 ) {
   var marketOnly by rememberSaveable { mutableStateOf(true) }
-  var showMarkers by rememberSaveable { mutableStateOf(false) }
+  var markerMode by rememberSaveable { mutableStateOf(FlowMarkerMode.NONE) }
   val hasAdjusted = adjustedCurve.isNotEmpty()
   val display = if (marketOnly && hasAdjusted) adjustedCurve else curve
 
@@ -2009,17 +2112,17 @@ private fun AssetChartSection(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      ChartModeChip(
+      FolioModeChip(
           label = "含资金流",
           selected = !marketOnly,
           onClick = { marketOnly = !marketOnly },
       )
-      ChartModeChip(
-          label = "资金标记",
-          selected = showMarkers,
-          onClick = { showMarkers = !showMarkers },
+      FolioModeChip(
+          label = markerMode.label,
+          selected = markerMode != FlowMarkerMode.NONE,
+          onClick = { markerMode = markerMode.cycled() },
       )
     }
     HistoryLineChart(
@@ -2027,26 +2130,9 @@ private fun AssetChartSection(
         curve,
         flows,
         categoryId,
-        showMarkers,
+        markerMode,
         percentYAxis = marketOnly && hasAdjusted,
         onProbe = onProbe,
-    )
-  }
-}
-
-@Composable
-private fun ChartModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-  Box(
-      modifier =
-          Modifier.clip(RoundedCornerShape(8.dp))
-              .background(if (selected) Color(0xFFFDEFD8) else Color(0xFFF3F4F3))
-              .clickable(onClick = onClick)
-              .padding(horizontal = 10.dp, vertical = 5.dp)
-  ) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (selected) FolioGold else FolioMuted,
     )
   }
 }
@@ -2107,7 +2193,7 @@ private fun HistoryLineChart(
     rawCurve: List<DailyPortfolioValue>? = null,
     flows: List<DailyFlow> = emptyList(),
     categoryId: String? = null,
-    showMarkers: Boolean = false,
+    markerMode: FlowMarkerMode = FlowMarkerMode.NONE,
     percentYAxis: Boolean = false,
     onProbe: (ChartProbe?) -> Unit,
 ) {
@@ -2167,45 +2253,10 @@ private fun HistoryLineChart(
 
   fun probeLabel(date: LocalDate): String =
       if (spansYears) "${date.year}年${shortDate(date)}" else shortDate(date)
-  // Days with a non-market change: external money gets an arrow, movement
-  // between categories gets a neutral diamond.
-  // One marker per day with a non-market change. For a single category any
-  // money arriving (from outside or from another category) is an inflow, so
-  // no separate "reallocation" marker is needed; the total curve only counts
-  // money crossing the portfolio boundary.
-  val flowMarkers =
-      remember(flows, categoryId, showMarkers) {
-        if (!showMarkers) {
-          return@remember emptyMap<LocalDate, BigDecimal>()
-        }
-        flows
-            .mapNotNull { flow ->
-              val net = if (categoryId == null) flow.netTotal else flow.netFor(categoryId)
-              val anyChange =
-                  if (categoryId == null) {
-                    net.signum() != 0
-                  } else {
-                    (flow.externalByCategory[categoryId]?.signum() ?: 0) != 0 ||
-                        (flow.internalByCategory[categoryId]?.signum() ?: 0) != 0
-                  }
-              if (!anyChange) {
-                null
-              } else {
-                // Same-day opposite entries cancel in the net; fall back to the
-                // external leg so the day still shows a direction.
-                val direction =
-                    when {
-                      net.signum() != 0 -> net
-                      categoryId != null ->
-                          flow.externalByCategory[categoryId]
-                              ?: flow.internalByCategory.getValue(categoryId)
-                      else -> net
-                    }
-                flow.date to direction
-              }
-            }
-            .toMap()
-      }
+  // One arrow marker per day with a non-market change, per the marker mode.
+  val flowMarkers = remember(flows, categoryId, markerMode) {
+    flowMarkerValues(flows, categoryId, markerMode)
+  }
   val hasMarkers = flowMarkers.isNotEmpty()
 
   WhiteBlock {

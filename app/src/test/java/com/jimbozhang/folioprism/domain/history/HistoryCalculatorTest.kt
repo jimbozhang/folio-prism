@@ -482,6 +482,52 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun crossCategoryDividendRecordsDividendLegs() {
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
+
+    // The dividend moves value from the fund's category into cash, so both
+    // positions and both categories carry a dividend leg the chart's
+    // "exclude dividends" marker mode can subtract.
+    assertDecimal("-100", day.dividendByPosition[PositionKey(INST_A, FUND)])
+    assertDecimal("100", day.dividendByPosition[PositionKey(INST_A, CASH_CNY)])
+    assertDecimal("-100", day.dividendByCategory[CategoryIds.GROWTH])
+    assertDecimal("100", day.dividendByCategory[CategoryIds.CASH])
+  }
+
+  @Test
+  fun sourcedInterestIsNotADividendLeg() {
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.INTEREST,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
+
+    // Only dividends feed the exclusion; sourced interest still moves value
+    // but carries no dividend leg.
+    assertTrue(day.dividendByPosition.isEmpty())
+    assertTrue(day.dividendByCategory.isEmpty())
+    assertDecimal("-100", day.positionFlows[PositionKey(INST_A, FUND)])
+  }
+
+  @Test
   fun interestWithoutSourceCreditsDestinationInstrument() {
     val events =
         baseEvents() +

@@ -219,13 +219,13 @@ fun DateRangePickerDialog(
         ) {
           RangePreset.entries.forEach { preset ->
             val presetRange = DateRange.preset(preset, today, earliest).clampStart(earliest)
-            FolioFilterChip(
+            FolioModeChip(
+                label = preset.label,
                 selected = activePreset == preset,
                 onClick = {
                   from = presetRange.from
                   to = presetRange.to
                 },
-                label = preset.label,
             )
           }
         }

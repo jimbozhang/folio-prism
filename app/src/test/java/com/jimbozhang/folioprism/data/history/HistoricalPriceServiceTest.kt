@@ -700,6 +700,88 @@ class HistoricalPriceServiceTest {
     dir.deleteRecursively()
     Unit
   }
+
+  private val bondKlineJson =
+      """{"rc":0,"data":{"code":"019838","name":"26特国03","klines":["2026-01-02,107.000,107.100,107.200,106.900,1000,107100,0.28,0.09,0.10,0.01","2026-01-03,107.100,107.300,107.400,107.000,800,85840,0.37,0.19,0.20,0.00"]}}"""
+
+  private fun bondPortfolio() =
+      portfolio(
+          instruments =
+              listOf(
+                  quotedInstrument("bond", CategoryIds.CN_BOND, code = "019838")
+                      .copy(quote = QuoteConfig(mode = QuoteMode.AUTO, source = "bond"))
+              ),
+          events =
+              listOf(
+                  opening(
+                      ref(INST_A, "bond"),
+                      quantity = "10",
+                      date = "2026-01-01T00:00:00+08:00",
+                  )
+              ),
+      )
+
+  /**
+   * A bond-quoted instrument must use Eastmoney's stock kline: Tencent's kline
+   * has almost no history coverage for exchange bonds, which left bond curves
+   * interpolated from transaction prices.
+   */
+  @Test
+  fun bondSourceUsesEastMoneyKline() = runBlocking {
+    val fetcher = FakeFetcher { url ->
+      when {
+        url.contains("push2his.eastmoney.com") && url.contains("secid=1.019838") -> bondKlineJson
+        else -> null
+      }
+    }
+    val dir = Files.createTempDirectory("history-cache-bond").toFile()
+    val repo = PriceCacheRepository(File(dir, "price-cache.json"))
+    val service = HistoricalPriceService(fetcher, repo, now = { "now" })
+
+    val result =
+        service.fetchAndCache(
+            data = bondPortfolio(),
+            from = LocalDate.of(2026, 1, 2),
+            to = LocalDate.of(2026, 1, 3),
+        )
+
+    assertTrue(result.logs.any { it.contains("history ok: 019838") })
+    // The close column (third field of each kline row) is what gets cached.
+    assertDecimal("107.100", result.cache.quotes["bond"]?.auto?.get("2026-01-02")?.let(::bd))
+    assertDecimal("107.300", result.cache.quotes["bond"]?.auto?.get("2026-01-03")?.let(::bd))
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /** When Eastmoney is unreachable for the bond, the tencent kline is the fallback. */
+  @Test
+  fun bondFallsBackToTencentKlineWhenEastMoneyFails() = runBlocking {
+    val fetcher = FakeFetcher { url ->
+      when {
+        url.contains("push2his.eastmoney.com") -> null
+        url.contains("param=sh019838") ->
+            """{"data":{"sh019838":{"qfqday":[["2026-01-02","107.0","107.5","107.6","106.9","100"]]}}}"""
+        else -> null
+      }
+    }
+    val dir = Files.createTempDirectory("history-cache-bond-fallback").toFile()
+    val repo = PriceCacheRepository(File(dir, "price-cache.json"))
+    val service = HistoricalPriceService(fetcher, repo, retryCount = 0, now = { "now" })
+
+    val result =
+        service.fetchAndCache(
+            data = bondPortfolio(),
+            from = LocalDate.of(2026, 1, 2),
+            to = LocalDate.of(2026, 1, 3),
+        )
+
+    assertTrue(result.logs.any { it.contains("history ok: 019838") })
+    assertDecimal("107.5", result.cache.quotes["bond"]?.auto?.get("2026-01-02")?.let(::bd))
+
+    dir.deleteRecursively()
+    Unit
+  }
 }
 
 private fun assertDecimal(expected: String, actual: java.math.BigDecimal?) {

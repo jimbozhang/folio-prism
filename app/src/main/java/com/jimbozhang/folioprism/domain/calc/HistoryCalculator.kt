@@ -12,6 +12,7 @@ import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
+import com.jimbozhang.folioprism.domain.model.IncomeKind
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
@@ -112,6 +113,10 @@ object HistoryCalculator {
     val dailyCategoryInflow = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
     val dailyPositionInflow = linkedMapOf<LocalDate, MutableMap<PositionKey, BigDecimal>>()
     val dailyTotalInflow = linkedMapOf<LocalDate, BigDecimal>()
+    // The dividend part of each day's category and position movements, so the
+    // chart can optionally keep dividend days out of its flow markers.
+    val dailyDividend = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
+    val dailyDividendPosition = linkedMapOf<LocalDate, MutableMap<PositionKey, BigDecimal>>()
 
     fun addDaily(
         target: MutableMap<LocalDate, MutableMap<String, BigDecimal>>,
@@ -125,6 +130,12 @@ object HistoryCalculator {
 
     fun addDailyPosition(date: LocalDate, position: PositionRef, value: BigDecimal) {
       val byPosition = dailyPositions.getOrPut(date) { linkedMapOf() }
+      val key = PositionKey(position.institutionId, position.instrumentId)
+      byPosition[key] = (byPosition[key] ?: BigDecimal.ZERO).add(value)
+    }
+
+    fun addDailyDividendPosition(date: LocalDate, position: PositionRef, value: BigDecimal) {
+      val byPosition = dailyDividendPosition.getOrPut(date) { linkedMapOf() }
       val key = PositionKey(position.institutionId, position.instrumentId)
       byPosition[key] = (byPosition[key] ?: BigDecimal.ZERO).add(value)
     }
@@ -225,9 +236,11 @@ object HistoryCalculator {
               fx(event.currency, provider)?.let { event.amount.multiply(it).toCnyAmount() }
           if (amountCny != null) {
             val source = event.source
+            val isDividend = event.kind == IncomeKind.DIVIDEND
             source?.let {
               add(instFlows, it.instrumentId, amountCny.negate())
               addDailyPosition(date, it, amountCny.negate())
+              if (isDividend) addDailyDividendPosition(date, it, amountCny.negate())
             }
             // With a source the amount moves between instruments,
             // so it is a flow for the destination. Without a
@@ -240,6 +253,7 @@ object HistoryCalculator {
               add(instFlows, event.destination.instrumentId, amountCny)
               addDailyPosition(date, event.destination, amountCny)
               addPositionInflow(date, event.destination, amountCny)
+              if (isDividend) addDailyDividendPosition(date, event.destination, amountCny)
             }
             if (
                 sourceCategory != null &&
@@ -251,6 +265,10 @@ object HistoryCalculator {
               addDaily(dailyInternal, date, sourceCategory, amountCny.negate())
               addDaily(dailyInternal, date, destinationCategory, amountCny)
               addCategoryInflow(date, destinationCategory, amountCny)
+              if (isDividend) {
+                addDaily(dailyDividend, date, sourceCategory, amountCny.negate())
+                addDaily(dailyDividend, date, destinationCategory, amountCny)
+              }
             }
           }
         }
@@ -442,6 +460,8 @@ object HistoryCalculator {
             categoryInflows = dailyCategoryInflow[day].orEmpty(),
             positionInflows = dailyPositionInflow[day].orEmpty(),
             totalInflow = dailyTotalInflow[day] ?: BigDecimal.ZERO,
+            dividendByCategory = dailyDividend[day].orEmpty(),
+            dividendByPosition = dailyDividendPosition[day].orEmpty(),
         )
       }
     }
