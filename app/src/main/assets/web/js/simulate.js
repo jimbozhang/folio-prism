@@ -263,7 +263,6 @@ const SimulateView = (() => {
     }
     ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
     renderDelta(ref, value, category.initial);
-    ref.note.classList.toggle('hidden', Math.abs(value - category.initial) < 0.005);
 
     // The range bar doubles as the slider: dragging its marker moves the
     // amount live. The window is frozen for the drag so the marker tracks

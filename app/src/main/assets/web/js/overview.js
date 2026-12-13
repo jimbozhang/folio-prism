@@ -171,10 +171,11 @@ function scenarioDeltaOf(value, initial) {
 /**
  * One category card, shared by both modes. Without `editable` it reads like a
  * plain report card; with it the amount becomes an input with a reset button
- * and the delta readout. The bar, threshold axis and holdings table are the
- * same widgets either way — the caller fills `refs.vizHost` with the range
- * viz (view mode immediately, simulate mode on every refresh so it follows
- * the edits).
+ * and the delta readout, and the holdings table is left out (it lists the
+ * current actual holding, not the scenario). The bar and threshold axis are
+ * the same widgets either way — the caller fills `refs.vizHost` with the
+ * range viz (view mode immediately, simulate mode on every refresh so it
+ * follows the edits).
  *
  * opts: { total, positions, refs, editable: { value(), onInput(v), onReset() } }
  */
@@ -260,24 +261,24 @@ function categoryCard(category, opts) {
   const vizHost = el('div');
   body.appendChild(vizHost);
 
-  const details = el('div', 'cat-details');
-  // Simulate mode: the table below is the actual holding, which no longer
-  // matches the edited amount; label it when the card differs from current.
-  const note = el('div', 'cat-meta hidden', '以下为当前实际持仓');
-  if (editable) details.appendChild(note);
-  const positions = o.positions || [];
-  if (positions.length === 0) {
-    details.appendChild(el('div', 'cat-empty', '该类别暂无持仓'));
-  } else {
-    details.appendChild(positionsTable(positions, o.total));
+  // The holdings table belongs to view mode only: in simulation the amount
+  // above is the edited scenario, and the table would list the current
+  // actual holding against it.
+  if (!editable) {
+    const details = el('div', 'cat-details');
+    const positions = o.positions || [];
+    if (positions.length === 0) {
+      details.appendChild(el('div', 'cat-empty', '该类别暂无持仓'));
+    } else {
+      details.appendChild(positionsTable(positions, o.total));
+    }
+    body.appendChild(details);
   }
-  body.appendChild(details);
 
   card.appendChild(body);
 
   refs.share = share;
   refs.vizHost = vizHost;
-  refs.note = note;
   o.refs = refs;
   return card;
 }
