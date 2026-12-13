@@ -2,6 +2,9 @@ package com.jimbozhang.folioprism.ui.components
 
 import android.graphics.Rect
 import android.view.ViewTreeObserver
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,12 +20,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,6 +57,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -60,6 +66,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -615,6 +622,42 @@ fun PositionValue(data: PortfolioData, institutionId: String?, instrumentId: Str
   }
 }
 
+/**
+ * Compact on/off switch in the app palette: a 40x22 dp track with a 16 dp white thumb. The outer
+ * 48x32 dp box keeps the touch target comfortable while staying small enough for dense settings
+ * rows.
+ */
+@Composable
+fun FolioSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+  val thumbOffset by animateDpAsState(if (checked) 21.dp else 3.dp, tween(150))
+  val trackColor by animateColorAsState(if (checked) FolioGold else Color(0xFFE7E7E9), tween(150))
+  Box(
+      modifier =
+          modifier
+              .size(width = 48.dp, height = 32.dp)
+              .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+      contentAlignment = Alignment.Center,
+  ) {
+    Box(
+        modifier =
+            Modifier.size(width = 40.dp, height = 22.dp).clip(CircleShape).background(trackColor),
+    ) {
+      Box(
+          modifier =
+              Modifier.align(Alignment.CenterStart)
+                  .offset(x = thumbOffset)
+                  .size(16.dp)
+                  .shadow(1.dp, CircleShape)
+                  .background(Color.White, CircleShape)
+      )
+    }
+  }
+}
+
 /** Text + switch row without the fixed label column, used for editor toggles. */
 @Composable
 fun ToggleRow(
@@ -646,19 +689,7 @@ fun ToggleRow(
         color = FolioInk,
         modifier = Modifier.weight(1f),
     )
-    androidx.compose.material3.Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        colors =
-            androidx.compose.material3.SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = FolioGold,
-                checkedBorderColor = FolioGold,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFE6E6E6),
-                uncheckedBorderColor = Color(0xFFD6D6D6),
-            ),
-    )
+    FolioSwitch(checked = checked, onCheckedChange = onCheckedChange)
   }
 }
 

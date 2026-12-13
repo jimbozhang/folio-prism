@@ -543,8 +543,7 @@ private fun eventSubtitle(
             // list.
             TransferDisplay.BUY -> shortPosition(data, event.to)
             TransferDisplay.SELL -> shortPosition(data, event.from)
-            else ->
-                "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
+            else -> "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
           }
 
       is IncomeEvent -> {

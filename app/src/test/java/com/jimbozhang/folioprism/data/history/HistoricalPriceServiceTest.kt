@@ -722,9 +722,9 @@ class HistoricalPriceServiceTest {
       )
 
   /**
-   * A bond-quoted instrument must use Eastmoney's stock kline: Tencent's kline
-   * has almost no history coverage for exchange bonds, which left bond curves
-   * interpolated from transaction prices.
+   * A bond-quoted instrument must use Eastmoney's stock kline: Tencent's kline has almost no
+   * history coverage for exchange bonds, which left bond curves interpolated from transaction
+   * prices.
    */
   @Test
   fun bondSourceUsesEastMoneyKline() = runBlocking {

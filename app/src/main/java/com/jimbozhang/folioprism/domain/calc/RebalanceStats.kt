@@ -110,9 +110,9 @@ data class RebalanceStats(
 object RebalanceStatsCalculator {
 
   /**
-   * Two relay legs count as the same money when their cash amounts differ by at most this
-   * fraction of the larger amount. Exactly equal amounts merge completely; anything else inside
-   * the tolerance merges only its shared part, so the books still balance.
+   * Two relay legs count as the same money when their cash amounts differ by at most this fraction
+   * of the larger amount. Exactly equal amounts merge completely; anything else inside the
+   * tolerance merges only its shared part, so the books still balance.
    */
   private val RELAY_AMOUNT_TOLERANCE = BigDecimal("0.05")
 
@@ -218,7 +218,8 @@ object RebalanceStatsCalculator {
         }
 
     val records =
-        if (mergeRelays) mergeCashRelays(data, pending) else pending.map { originalRecord(data, it) }
+        if (mergeRelays) mergeCashRelays(data, pending)
+        else pending.map { originalRecord(data, it) }
 
     val days = records.map { it.date }.distinct().sorted()
     val months = monthlyActivity(records, from, to)
@@ -246,8 +247,8 @@ object RebalanceStatsCalculator {
    * Turns the pending trades into records, collapsing cash pass-throughs: a sale into a cash
    * account followed by a purchase from the same cash account becomes one ASSET_TO_ASSET record
    * dated on the purchase, when the two cash amounts match closely. A sell-and-rebuy of the same
-   * instrument is not a relay. When the amounts only roughly match, the shared part merges and
-   * the remainder keeps its original sell or buy record, so the books still balance.
+   * instrument is not a relay. When the amounts only roughly match, the shared part merges and the
+   * remainder keeps its original sell or buy record, so the books still balance.
    */
   private fun mergeCashRelays(
       data: PortfolioData,
@@ -408,9 +409,13 @@ object RebalanceStatsCalculator {
 
   /** Native value × fraction × FX, rounded; null when the leg or its FX is missing. */
   private fun scaledCny(native: BigDecimal?, fraction: BigDecimal, fx: BigDecimal?): BigDecimal? =
-      native?.let { value -> fx?.let { value.multiply(fraction).multiply(it).toCnyAmount() } }
+      native?.let { value ->
+        fx?.let { value.multiply(fraction).multiply(it).toCnyAmount() }
+      }
 
-  /** Portion of one leg's cash amount; a zero whole stays a whole so zero-amount legs pass through. */
+  /**
+   * Portion of one leg's cash amount; a zero whole stays a whole so zero-amount legs pass through.
+   */
   private fun fractionOf(part: BigDecimal, whole: BigDecimal): BigDecimal =
       if (whole.signum() == 0) {
         BigDecimal.ONE

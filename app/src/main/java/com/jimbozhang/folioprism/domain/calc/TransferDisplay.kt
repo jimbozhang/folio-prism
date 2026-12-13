@@ -7,8 +7,8 @@ import com.jimbozhang.folioprism.domain.model.category
 import com.jimbozhang.folioprism.domain.model.instrument
 
 /**
- * Smart display labels for transfers in the transaction list. The event stays a plain transfer
- * in the data; this only names it the way the list reads.
+ * Smart display labels for transfers in the transaction list. The event stays a plain transfer in
+ * the data; this only names it the way the list reads.
  *
  * Classification follows asset categories, so instruments that sit in the cash category (money
  * funds, ...) count as cash.

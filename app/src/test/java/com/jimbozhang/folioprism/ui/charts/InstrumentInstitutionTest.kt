@@ -23,7 +23,8 @@ class InstrumentInstitutionTest {
           institutionName = institutionName,
       )
 
-  private fun data(vararg instruments: Instrument) = PortfolioData(instruments = instruments.toList())
+  private fun data(vararg instruments: Instrument) =
+      PortfolioData(instruments = instruments.toList())
 
   private fun position(institutionId: String, instrumentId: String, value: String?) =
       PositionKey(institutionId, instrumentId) to value?.let(::BigDecimal)
@@ -54,8 +55,7 @@ class InstrumentInstitutionTest {
   @Test
   fun blankInstitutionNameGroupsUnderUnset() {
     val data = data(instrument("ins_a", "  "), instrument("ins_b", ""))
-    val values =
-        mapOf(position("inst_1", "ins_a", "100"), position("inst_1", "ins_b", "20"))
+    val values = mapOf(position("inst_1", "ins_a", "100"), position("inst_1", "ins_b", "20"))
 
     val rows = instrumentInstitutionValues(values, data)
 

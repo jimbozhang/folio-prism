@@ -209,7 +209,9 @@ private data class InstitutionHolding(
     val unit: String,
     val valueCny: BigDecimal?,
     val isCash: Boolean,
-    /** Custody institution display name, shown when the group itself is not a custody institution. */
+    /**
+     * Custody institution display name, shown when the group itself is not a custody institution.
+     */
     val custody: String? = null,
 )
 
@@ -220,7 +222,10 @@ private val dateRangeSaver =
     )
 
 private val localDateSaver =
-    Saver<LocalDate?, String> (save = { it?.toString() ?: "" }, restore = { if (it.isEmpty()) null else LocalDate.parse(it) })
+    Saver<LocalDate?, String>(
+        save = { it?.toString() ?: "" },
+        restore = { if (it.isEmpty()) null else LocalDate.parse(it) },
+    )
 
 /** Survives the merge of the old CATEGORY_ASSETS tab into ASSETS. */
 private val chartTypeSaver =
@@ -2053,18 +2058,20 @@ enum class FlowMarkerMode {
 
   /** The label the cycling marker button wears while in this mode. */
   val label: String
-    get() = when (this) {
-      NONE -> "无标记"
-      EX_DIVIDENDS -> "剔除分红"
-      ALL -> "全部"
-    }
+    get() =
+        when (this) {
+          NONE -> "无标记"
+          EX_DIVIDENDS -> "剔除分红"
+          ALL -> "全部"
+        }
 
   /** The mode the cycling marker button steps to from this one. */
-  fun cycled(): FlowMarkerMode = when (this) {
-    NONE -> EX_DIVIDENDS
-    EX_DIVIDENDS -> ALL
-    ALL -> NONE
-  }
+  fun cycled(): FlowMarkerMode =
+      when (this) {
+        NONE -> EX_DIVIDENDS
+        EX_DIVIDENDS -> ALL
+        ALL -> NONE
+      }
 }
 
 /**
@@ -2075,8 +2082,8 @@ enum class FlowMarkerMode {
  * dividend is market income, never an external inflow, so the total curve never marks one.
  *
  * "Exclude dividends" drops the dividend legs themselves, and also the outflow that is a dividend
- * being passed straight out again: when a scope receives a dividend and transfers out at least
- * that much on the same day, that portion of the outflow is dividend money leaving, not capital.
+ * being passed straight out again: when a scope receives a dividend and transfers out at least that
+ * much on the same day, that portion of the outflow is dividend money leaving, not capital.
  */
 internal fun flowMarkerValues(
     flows: List<DailyFlow>,
@@ -2088,9 +2095,7 @@ internal fun flowMarkerValues(
   }
   val excludeDividends = markerMode == FlowMarkerMode.EX_DIVIDENDS
   return flows
-      .mapNotNull { flow ->
-        markerFor(flow, categoryId, excludeDividends)?.let { flow.date to it }
-      }
+      .mapNotNull { flow -> markerFor(flow, categoryId, excludeDividends)?.let { flow.date to it } }
       .toMap()
 }
 
@@ -2168,9 +2173,8 @@ private fun markerFor(
 /**
  * The asset curve with its display toggles and flow markers. The flow toggle reads unselected while
  * the curve excludes flows (the default view); one cycling button steps through the marker modes,
- * starting at [FlowMarkerMode.NONE].
- * [onProbe] reports the day under the user's finger while it touches the curve, and null when it
- * lifts.
+ * starting at [FlowMarkerMode.NONE]. [onProbe] reports the day under the user's finger while it
+ * touches the curve, and null when it lifts.
  */
 @Composable
 private fun AssetChartSection(
@@ -2331,9 +2335,8 @@ private fun HistoryLineChart(
   fun probeLabel(date: LocalDate): String =
       if (spansYears) "${date.year}年${shortDate(date)}" else shortDate(date)
   // One arrow marker per day with a non-market change, per the marker mode.
-  val flowMarkers = remember(flows, categoryId, markerMode) {
-    flowMarkerValues(flows, categoryId, markerMode)
-  }
+  val flowMarkers =
+      remember(flows, categoryId, markerMode) { flowMarkerValues(flows, categoryId, markerMode) }
   val hasMarkers = flowMarkers.isNotEmpty()
 
   WhiteBlock {
@@ -3225,16 +3228,21 @@ private fun categoryIcon(categoryId: String): ImageVector =
     }
 
 private val distributionPalette =
-    listOf(FolioGold, FolioCoral, Color(0xFF0984E3), Color(0xFF6C5CE7), FolioGreen, Color(0xFFB2BEC3))
+    listOf(
+        FolioGold,
+        FolioCoral,
+        Color(0xFF0984E3),
+        Color(0xFF6C5CE7),
+        FolioGreen,
+        Color(0xFFB2BEC3),
+    )
 
 /** Row name for instruments whose 标的机构 is empty. */
 internal const val UNSET_INSTRUMENT_INSTITUTION = "未设置机构"
 
 /** Display name of a custody institution: chart alias, then regular name, then the raw id. */
 private fun institutionDisplayName(data: PortfolioData, institutionId: String): String =
-    data.institutions
-        .firstOrNull { it.id == institutionId }
-        ?.let { it.chartAlias ?: it.name }
+    data.institutions.firstOrNull { it.id == institutionId }?.let { it.chartAlias ?: it.name }
         ?: institutionId
 
 private fun institutionRows(

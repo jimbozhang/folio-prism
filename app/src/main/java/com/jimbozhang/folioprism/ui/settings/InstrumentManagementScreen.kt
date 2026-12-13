@@ -43,6 +43,7 @@ import com.jimbozhang.folioprism.domain.model.QuoteConfig
 import com.jimbozhang.folioprism.domain.model.QuoteMode
 import com.jimbozhang.folioprism.domain.model.SATELLITE_RULE
 import com.jimbozhang.folioprism.domain.model.eventsReferencingInstrument
+import com.jimbozhang.folioprism.domain.model.suggestedInstrumentId
 import com.jimbozhang.folioprism.domain.model.withSatelliteCategory
 import com.jimbozhang.folioprism.ui.components.FormDivider
 import com.jimbozhang.folioprism.ui.components.FormRow
@@ -145,6 +146,7 @@ internal fun InstrumentManagementScreen(
     InstrumentFormDialog(
         initial = editing,
         categories = data.settings.categories,
+        existingIds = data.instruments.map { it.id }.toSet(),
         onLookupName = onLookupName,
         onDismiss = {
           showEditor = false
@@ -197,6 +199,7 @@ internal fun InstrumentManagementScreen(
 private fun InstrumentFormDialog(
     initial: Instrument?,
     categories: List<Category>,
+    existingIds: Set<String>,
     onLookupName: (Instrument, (String?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Instrument) -> String?,
@@ -262,7 +265,10 @@ private fun InstrumentFormDialog(
           else ->
               onSave(
                   Instrument(
-                      id = initial?.id ?: UUID.randomUUID().toString(),
+                      id =
+                          initial?.id
+                              ?: suggestedInstrumentId(code, existingIds)
+                              ?: UUID.randomUUID().toString(),
                       categoryId = categoryId,
                       code = code.trim(),
                       name = name.trim(),

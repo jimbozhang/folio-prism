@@ -21,10 +21,9 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -42,6 +41,7 @@ import com.jimbozhang.folioprism.data.web.WebDataUiState
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.platform.storage.StoragePaths
+import com.jimbozhang.folioprism.ui.components.FolioSwitch
 import com.jimbozhang.folioprism.ui.components.SingleDatePickerDialog
 import com.jimbozhang.folioprism.ui.theme.FolioBlue
 import com.jimbozhang.folioprism.ui.theme.FolioDivider
@@ -157,9 +157,7 @@ fun SettingsScreen(
             onUpdateData {
               it.copy(
                   settings =
-                      it.settings.copy(
-                          charts = it.settings.charts.copy(mergeCashRelays = enabled)
-                      )
+                      it.settings.copy(charts = it.settings.charts.copy(mergeCashRelays = enabled))
               )
             }
           },
@@ -221,8 +219,8 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 }
 
 /**
- * Chart display preferences: the default start date (clearable back to the built-in defaults)
- * and the toggle for collapsing cash pass-through legs in rebalance stats.
+ * Chart display preferences: the default start date (clearable back to the built-in defaults) and
+ * the toggle for collapsing cash pass-through legs in rebalance stats.
  */
 @Composable
 private fun ChartsSettingsCard(
@@ -279,7 +277,7 @@ private fun ChartsSettingsCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Switch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
+      FolioSwitch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
     }
   }
   if (showPicker) {
@@ -307,7 +305,7 @@ private fun WebDataCard() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Switch(
+      FolioSwitch(
           checked = active,
           onCheckedChange = { on ->
             if (on) WebDataService.start(context) else WebDataService.stop(context)

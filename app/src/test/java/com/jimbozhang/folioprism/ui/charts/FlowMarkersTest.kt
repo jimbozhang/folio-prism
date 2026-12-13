@@ -43,8 +43,7 @@ class FlowMarkersTest {
   fun totalCurveIgnoresDividends() {
     // A dividend is market income moving between categories; its legs cancel
     // on the total, and it is never an external inflow.
-    val flow =
-        dividendFlow(internalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("100")))
+    val flow = dividendFlow(internalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("100")))
     assertTrue(markers(flow, null, FlowMarkerMode.ALL).isEmpty())
     assertTrue(markers(flow, null, FlowMarkerMode.EX_DIVIDENDS).isEmpty())
   }
@@ -77,8 +76,7 @@ class FlowMarkersTest {
 
   @Test
   fun categoryDividendOnlyDayMarksInflowInAllModeOnly() {
-    val flow =
-        dividendFlow(internalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("100")))
+    val flow = dividendFlow(internalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("100")))
     assertMarker("100", markers(flow, "cash", FlowMarkerMode.ALL)[date])
     assertTrue(markers(flow, "cash", FlowMarkerMode.EX_DIVIDENDS).isEmpty())
   }

@@ -19,7 +19,8 @@ import org.junit.Test
 class TransferDisplayTest {
 
   private val fund = quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163")
-  private val usEquity = quotedInstrument(US_EQ, CategoryIds.US_EQUITY, currency = "USD", code = "VOO")
+  private val usEquity =
+      quotedInstrument(US_EQ, CategoryIds.US_EQUITY, currency = "USD", code = "VOO")
   private val moneyFund = quotedInstrument("ins_money_fund", CategoryIds.CASH, code = "000015")
 
   private val data =
@@ -35,8 +36,10 @@ class TransferDisplayTest {
               )
       )
 
-  private fun label(from: com.jimbozhang.folioprism.domain.model.PositionRef, to: com.jimbozhang.folioprism.domain.model.PositionRef) =
-      TransferDisplay.label(data, transfer(from, to, "100", "100"))
+  private fun label(
+      from: com.jimbozhang.folioprism.domain.model.PositionRef,
+      to: com.jimbozhang.folioprism.domain.model.PositionRef,
+  ) = TransferDisplay.label(data, transfer(from, to, "100", "100"))
 
   @Test
   fun cashToAssetIsBuy() {
@@ -73,7 +76,10 @@ class TransferDisplayTest {
 
   @Test
   fun moneyFundCountsAsCash() {
-    assertEquals(TransferDisplay.CASH_MOVE, label(ref(INST_A, CASH_CNY), ref(INST_A, "ins_money_fund")))
+    assertEquals(
+        TransferDisplay.CASH_MOVE,
+        label(ref(INST_A, CASH_CNY), ref(INST_A, "ins_money_fund")),
+    )
     assertEquals(TransferDisplay.BUY, label(ref(INST_A, "ins_money_fund"), ref(INST_A, FUND)))
   }
 

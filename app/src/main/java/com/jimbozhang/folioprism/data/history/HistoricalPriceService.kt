@@ -125,14 +125,14 @@ class HistoricalPriceService(
                   HistorySource.TENCENT -> fetchTencentHistory(instrument, fetchFrom, to)
                   HistorySource.EASTMONEY_KLINE ->
                       try {
-                          fetchEastMoneyKline(instrument, fetchFrom, to)
+                        fetchEastMoneyKline(instrument, fetchFrom, to)
                       } catch (e: CancellationException) {
-                          throw e
+                        throw e
                       } catch (e: Exception) {
-                          // Eastmoney unreachable or empty for this code: fall
-                          // back to the tencent kline so the bond still gets
-                          // whatever sparse data that source has.
-                          fetchTencentHistory(instrument, fetchFrom, to)
+                        // Eastmoney unreachable or empty for this code: fall
+                        // back to the tencent kline so the bond still gets
+                        // whatever sparse data that source has.
+                        fetchTencentHistory(instrument, fetchFrom, to)
                       }
                   HistorySource.US_SINA -> fetchSinaUsHistory(instrument, fetchFrom, to)
                   HistorySource.GOLD_SINA -> fetchSinaGoldHistory(fetchFrom, to)
@@ -398,10 +398,9 @@ class HistoricalPriceService(
   }
 
   /**
-   * Daily closes of an exchange-traded instrument from Eastmoney's stock kline
-   * API. Unadjusted (fqt=0) closes are used: the flow-adjusted index treats
-   * income events as position outflows, so the price series must keep the
-   * ex-date movement visible instead of smoothing it away.
+   * Daily closes of an exchange-traded instrument from Eastmoney's stock kline API. Unadjusted
+   * (fqt=0) closes are used: the flow-adjusted index treats income events as position outflows, so
+   * the price series must keep the ex-date movement visible instead of smoothing it away.
    */
   private suspend fun fetchEastMoneyKline(
       instrument: Instrument,
@@ -419,7 +418,8 @@ class HistoricalPriceService(
             "&beg=${from.format(DateTimeFormatter.BASIC_ISO_DATE)}" +
             "&end=${to.format(DateTimeFormatter.BASIC_ISO_DATE)}"
     val root = parseObject(getWithRetry(url))
-    val klines = root.obj("data")?.let { it["klines"] } as? JsonArray ?: error("kline array missing")
+    val klines =
+        root.obj("data")?.let { it["klines"] } as? JsonArray ?: error("kline array missing")
     val prices = linkedMapOf<LocalDate, BigDecimal>()
     klines.forEach { element ->
       val row = (element as? JsonPrimitive)?.content ?: return@forEach
