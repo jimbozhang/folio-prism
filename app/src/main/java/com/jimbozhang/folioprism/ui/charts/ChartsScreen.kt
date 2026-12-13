@@ -209,6 +209,8 @@ private data class InstitutionHolding(
     val unit: String,
     val valueCny: BigDecimal?,
     val isCash: Boolean,
+    /** Custody institution display name, shown when the group itself is not a custody institution. */
+    val custody: String? = null,
 )
 
 private val dateRangeSaver =
@@ -320,8 +322,14 @@ fun ChartsScreen(
         DividendStatsCalculator.calculate(data, quotes.fxRates, range.from, range.to)
       }
   val rebalanceStats =
-      remember(data, quotes.fxRates, range) {
-        RebalanceStatsCalculator.calculate(data, quotes.fxRates, range.from, range.to)
+      remember(data, quotes.fxRates, range, data.settings.charts.mergeCashRelays) {
+        RebalanceStatsCalculator.calculate(
+            data,
+            quotes.fxRates,
+            range.from,
+            range.to,
+            mergeRelays = data.settings.charts.mergeCashRelays,
+        )
       }
   val dividendInstrumentColors =
       remember(data.instruments, data.settings.categories) {
@@ -474,7 +482,12 @@ fun ChartsScreen(
                 range = range,
             )
 
-        ChartType.REBALANCE -> rebalanceContent(stats = rebalanceStats, range = range)
+        ChartType.REBALANCE ->
+            rebalanceContent(
+                stats = rebalanceStats,
+                range = range,
+                mergeRelays = data.settings.charts.mergeCashRelays,
+            )
 
         ChartType.DIVIDENDS ->
             dividendsContent(
@@ -1446,10 +1459,14 @@ private fun shortDate(date: LocalDate): String = "${date.monthValue}月${date.da
 /** The day under the user's finger on a curve: its display label and amount. */
 private data class ChartProbe(val dateLabel: String, val valueCny: BigDecimal)
 
-private fun LazyListScope.rebalanceContent(stats: RebalanceStats, range: DateRange) {
+private fun LazyListScope.rebalanceContent(
+    stats: RebalanceStats,
+    range: DateRange,
+    mergeRelays: Boolean,
+) {
   if (stats.count == 0) {
     item { EmptyBlock("所选区间内没有调仓（不同标的之间的转账）。") }
-    item { RebalanceFootnote(stats) }
+    item { RebalanceFootnote(stats, mergeRelays) }
     return
   }
   item {
@@ -1482,11 +1499,11 @@ private fun LazyListScope.rebalanceContent(stats: RebalanceStats, range: DateRan
   if (stats.topPairs.isNotEmpty()) {
     item { RebalancePairsBlock(pairs = stats.topPairs, range = range, records = stats.records) }
   }
-  item { RebalanceFootnote(stats) }
+  item { RebalanceFootnote(stats, mergeRelays) }
 }
 
 @Composable
-private fun RebalanceFootnote(stats: RebalanceStats) {
+private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
   val excluded = buildList {
     if (stats.accountMoveCount > 0) add("同一标的换机构 ${stats.accountMoveCount} 笔")
     if (stats.fxSwapCount > 0) add("现金换汇 ${stats.fxSwapCount} 笔")
@@ -1494,6 +1511,9 @@ private fun RebalanceFootnote(stats: RebalanceStats) {
   }
   val text = buildString {
     append("口径：只统计不同标的之间的转账，同一天多笔计 1 个调仓日")
+    if (mergeRelays) {
+      append("；先卖出再经现金买入其他标的、金额相近的合并为一笔调仓")
+    }
     if (excluded.isNotEmpty()) {
       append("；${excluded.joinToString("、")}未计入")
     }
@@ -2984,6 +3004,83 @@ private fun DistributionRowItem(
 }
 
 /**
+ * One drill-down row. [InstitutionHolding.custody], when present, is appended to the detail line
+ * ("custody · quantity unit") so rows stay distinguishable when instrument names repeat across
+ * custody institutions; cash rows show it on their own line under the name.
+ */
+@Composable
+private fun InstitutionHoldingRow(holding: InstitutionHolding) {
+  if (holding.isCash) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+            text = holding.name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = FolioInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = formatCashCny(holding.valueCny),
+            style = MaterialTheme.typography.labelLarge,
+            color = FolioInk,
+        )
+      }
+      val custody = holding.custody
+      if (custody != null) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = custody,
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  } else {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text(
+          text = holding.name,
+          style = MaterialTheme.typography.bodyMedium,
+          color = FolioInk,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+            text =
+                buildString {
+                  holding.custody?.let { append(it).append(" · ") }
+                  append(formatQuantity(holding.quantity)).append(" ").append(holding.unit)
+                },
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = formatCny(holding.valueCny),
+            style = MaterialTheme.typography.labelLarge,
+            color = FolioInk,
+        )
+      }
+    }
+  }
+}
+
+/**
  * Drill-down card below an expanded 机构分布 row: each position held at this institution with its
  * quantity (in the instrument's own unit) and current CNY value. Unlike the 类别盈亏 card, this shows
  * holdings, not P&L, and amounts stay neutral; cash rows carry no quantity, only the value.
@@ -3001,61 +3098,6 @@ private fun InstitutionHoldingsCard(holdings: List<InstitutionHolding>) {
         HorizontalDivider(color = FolioDivider)
       }
       InstitutionHoldingRow(holding)
-    }
-  }
-}
-
-@Composable
-private fun InstitutionHoldingRow(holding: InstitutionHolding) {
-  if (holding.isCash) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(
-          text = holding.name,
-          style = MaterialTheme.typography.bodyMedium,
-          color = FolioInk,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-      )
-      Spacer(modifier = Modifier.weight(1f))
-      Text(
-          text = formatCashCny(holding.valueCny),
-          style = MaterialTheme.typography.labelLarge,
-          color = FolioInk,
-      )
-    }
-  } else {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-      Text(
-          text = holding.name,
-          style = MaterialTheme.typography.bodyMedium,
-          color = FolioInk,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(modifier = Modifier.height(2.dp))
-      Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-            text = formatQuantity(holding.quantity) + " " + holding.unit,
-            style = MaterialTheme.typography.bodySmall,
-            color = FolioMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = formatCny(holding.valueCny),
-            style = MaterialTheme.typography.labelLarge,
-            color = FolioInk,
-        )
-      }
     }
   }
 }
@@ -3188,6 +3230,13 @@ private val distributionPalette =
 /** Row name for instruments whose 标的机构 is empty. */
 internal const val UNSET_INSTRUMENT_INSTITUTION = "未设置机构"
 
+/** Display name of a custody institution: chart alias, then regular name, then the raw id. */
+private fun institutionDisplayName(data: PortfolioData, institutionId: String): String =
+    data.institutions
+        .firstOrNull { it.id == institutionId }
+        ?.let { it.chartAlias ?: it.name }
+        ?: institutionId
+
 private fun institutionRows(
     snapshot: PortfolioSnapshot,
     data: PortfolioData,
@@ -3196,11 +3245,7 @@ private fun institutionRows(
   val withNames =
       snapshot.brokerValues
           .filter { (_, value) -> value.signum() != 0 }
-          .map { (id, value) ->
-            val institution = data.institutions.firstOrNull { it.id == id }
-            val name = institution?.chartAlias ?: institution?.name ?: id
-            Triple(id, name, value)
-          }
+          .map { (id, value) -> Triple(id, institutionDisplayName(data, id), value) }
           .sortedByDescending { it.third }
   return withNames.mapIndexed { index, (id, name, value) ->
     DistributionRowData(id, name, value, distributionPalette[index % distributionPalette.size])
@@ -3245,13 +3290,15 @@ private fun instrumentInstitutionRows(
 /**
  * Per-group position detail for the distribution drill-downs: each held instrument with its
  * quantity (in the instrument's own unit) and current CNY value. Zero-quantity positions are noise;
- * cash positions carry no quantity display, only their value.
+ * cash positions carry no quantity display, only their value. [custodyOf] fills in the custody
+ * institution name for rows whose group is not itself a custody institution.
  */
 private fun holdingsGrouped(
     data: PortfolioData,
     positions: Map<PositionKey, BigDecimal>,
     positionValues: Map<PositionKey, BigDecimal?>,
     groupOf: (PositionKey, Instrument) -> String,
+    custodyOf: ((PositionKey) -> String)? = null,
 ): Map<String, List<InstitutionHolding>> {
   return positions
       .filter { (_, quantity) -> quantity.signum() != 0 }
@@ -3264,6 +3311,7 @@ private fun holdingsGrouped(
                 unit = instrument.unit,
                 valueCny = positionValues[key],
                 isCash = instrument.kind == InstrumentKind.CASH,
+                custody = custodyOf?.invoke(key),
             )
       }
       .groupBy { it.first }
@@ -3283,17 +3331,25 @@ private fun holdingsByInstitution(
     positions: Map<PositionKey, BigDecimal>,
     positionValues: Map<PositionKey, BigDecimal?>,
 ): Map<String, List<InstitutionHolding>> =
-    holdingsGrouped(data, positions, positionValues) { key, _ -> key.institutionId }
+    holdingsGrouped(data, positions, positionValues, groupOf = { key, _ -> key.institutionId })
 
-/** Per-instrument-institution position detail for the 标的机构分布 drill-down. */
+/** Per-instrument-institution position detail for the 发行机构分布 drill-down. */
 private fun holdingsByInstrumentInstitution(
     data: PortfolioData,
     positions: Map<PositionKey, BigDecimal>,
     positionValues: Map<PositionKey, BigDecimal?>,
 ): Map<String, List<InstitutionHolding>> =
-    holdingsGrouped(data, positions, positionValues) { _, instrument ->
-      instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
-    }
+    holdingsGrouped(
+        data,
+        positions,
+        positionValues,
+        groupOf = { _, instrument ->
+          instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
+        },
+        // Same instrument names can sit at different custody institutions; carry the custody
+        // name so the rows stay distinguishable.
+        custodyOf = { key -> institutionDisplayName(data, key.institutionId) },
+    )
 
 private fun currencyRows(snapshot: PortfolioSnapshot): List<DistributionRowData> {
   val colors =

@@ -41,8 +41,11 @@ class RebalanceStatsCalculatorTest {
           events = events,
       )
 
-  private fun calculate(events: List<Event>, fx: Map<String, java.math.BigDecimal> = emptyMap()) =
-      RebalanceStatsCalculator.calculate(data(events), fx, from, to)
+  private fun calculate(
+      events: List<Event>,
+      fx: Map<String, java.math.BigDecimal> = emptyMap(),
+      mergeRelays: Boolean = true,
+  ) = RebalanceStatsCalculator.calculate(data(events), fx, from, to, mergeRelays)
 
   @Test
   fun cashToAssetTransferCountsAsRebalance() {
@@ -343,5 +346,342 @@ class RebalanceStatsCalculatorTest {
     assertDecimal("0", stats.amountCny)
     assertEquals(0, stats.categoryFlows.size)
     assertEquals(0, stats.months.first().cashToAsset)
+  }
+
+  // --- Cash pass-through merging ---
+
+  @Test
+  fun exactAmountRelayMergesIntoOneAssetSwap() {
+    // Sell 10 fund shares for 100 cash, then spend exactly 100 cash on fund2:
+    // one A -> B rebalance dated on the purchase.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(1, stats.count)
+    assertEquals(1, stats.dayCount)
+    val record = stats.records.single()
+    assertEquals(LocalDate.of(2026, 1, 10), record.date)
+    assertEquals(RebalanceDirection.ASSET_TO_ASSET, record.direction)
+    assertEquals("008163 ins_fund", record.fromInstrumentLabel)
+    assertEquals("000002 fund2", record.toInstrumentLabel)
+    assertDecimal("100", record.outCny)
+    assertDecimal("100", record.inCny)
+    assertDecimal("100", stats.amountCny)
+    assertEquals(1, stats.months.first().assetToAsset)
+    assertEquals(0, stats.months.first().assetToCash)
+    assertEquals(0, stats.months.first().cashToAsset)
+  }
+
+  @Test
+  fun disabledRelayMergeKeepsEachLegAsItsOwnRecord() {
+    // With the settings toggle off, the same relay stays two plain records.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            ),
+            mergeRelays = false,
+        )
+
+    assertEquals(2, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+    assertEquals(1, stats.months.first().assetToCash)
+    assertEquals(1, stats.months.first().cashToAsset)
+    assertEquals(
+        listOf(RebalanceDirection.ASSET_TO_CASH, RebalanceDirection.CASH_TO_ASSET),
+        stats.records.map { it.direction },
+    )
+  }
+
+  @Test
+  fun sameDayRelayMerges() {
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-05T12:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(1, stats.count)
+    assertEquals(1, stats.months.first().assetToAsset)
+  }
+
+  @Test
+  fun closeAmountsMergeTheSharedPartAndKeepTheRemainder() {
+    // Sale raises 100 (with a 5 loss), purchase spends 95: within the 5%
+    // tolerance, so 95 merges and the leftover 5 stays a plain sale.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                    loss = "5",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "95",
+                    toQuantity = "9.5",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(2, stats.count)
+    val merged = stats.records.first { it.direction == RebalanceDirection.ASSET_TO_ASSET }
+    assertEquals(LocalDate.of(2026, 1, 10), merged.date)
+    assertDecimal("95", merged.outCny)
+    assertDecimal("95", merged.inCny)
+    assertDecimal("4.75", merged.feeLossCny)
+    val remainder = stats.records.first { it.direction == RebalanceDirection.ASSET_TO_CASH }
+    assertEquals(LocalDate.of(2026, 1, 5), remainder.date)
+    assertDecimal("5", remainder.outCny)
+    assertDecimal("5", remainder.inCny)
+    assertDecimal("0.25", remainder.feeLossCny)
+    // The books still balance: fees and sold amounts add up to the originals.
+    assertDecimal("5", stats.feeLossCny)
+    assertDecimal("100", stats.amountCny)
+  }
+
+  @Test
+  fun largerPurchaseKeepsItsRemainderAsAPlainBuy() {
+    // Sale raises 95, purchase spends 100: the extra 5 stays a cash -> asset buy.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "9.5",
+                    toQuantity = "95",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(2, stats.count)
+    val merged = stats.records.first { it.direction == RebalanceDirection.ASSET_TO_ASSET }
+    assertDecimal("95", merged.outCny)
+    assertDecimal("95", merged.inCny)
+    val remainder = stats.records.first { it.direction == RebalanceDirection.CASH_TO_ASSET }
+    assertEquals(LocalDate.of(2026, 1, 10), remainder.date)
+    assertDecimal("5", remainder.outCny)
+    assertDecimal("5", remainder.inCny)
+    assertEquals(1, stats.months.first().cashToAsset)
+    assertEquals(1, stats.months.first().assetToAsset)
+  }
+
+  @Test
+  fun amountsTooFarApartStaySeparateTrades() {
+    // 20 off 100 is beyond the tolerance: two independent trades.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "80",
+                    toQuantity = "8",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(2, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+    assertEquals(1, stats.months.first().assetToCash)
+    assertEquals(1, stats.months.first().cashToAsset)
+  }
+
+  @Test
+  fun roundTripIsNotMerged() {
+    // Sell fund into cash and buy the same fund back: not an A -> B relay.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, FUND),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(2, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+  }
+
+  @Test
+  fun purchaseDatedBeforeSaleIsNotMerged() {
+    // The cash must arrive before it is spent.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(2, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+  }
+
+  @Test
+  fun differentCashAccountsAreNotMerged() {
+    // Same amounts, but the sale lands in USD cash while the purchase spends
+    // CNY cash: not the same relay account.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_USD),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2026-01-05T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            ),
+            fx = mapOf("USD" to bd("7.0")),
+        )
+
+    assertEquals(2, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+  }
+
+  @Test
+  fun saleOutsideTheRangeCannotFundAPurchase() {
+    // Only events inside the range take part in relay matching.
+    val stats =
+        calculate(
+            listOf(
+                transfer(
+                    from = ref(INST_A, FUND),
+                    to = ref(INST_A, CASH_CNY),
+                    fromQuantity = "10",
+                    toQuantity = "100",
+                    fromPrice = "10",
+                    date = "2025-12-20T00:00:00+08:00",
+                ),
+                transfer(
+                    from = ref(INST_A, CASH_CNY),
+                    to = ref(INST_A, "fund2"),
+                    fromQuantity = "100",
+                    toQuantity = "10",
+                    toPrice = "10",
+                    date = "2026-01-10T00:00:00+08:00",
+                ),
+            )
+        )
+
+    assertEquals(1, stats.count)
+    assertEquals(0, stats.months.first().assetToAsset)
+    assertEquals(1, stats.months.first().cashToAsset)
   }
 }

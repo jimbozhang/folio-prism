@@ -111,6 +111,11 @@ data class ChartSettings(
      * never read. Stays off the wire once dropped: encoding skips defaults.
      */
     @SerialName("defaultRange") val legacyDefaultRange: String = "YTD",
+    /**
+     * When true (default), rebalance stats collapse cash pass-through legs into a single
+     * A -> B record; when false each leg counts as its own rebalance.
+     */
+    val mergeCashRelays: Boolean = true,
 )
 
 @Serializable

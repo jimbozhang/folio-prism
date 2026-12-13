@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.web.WebDataService
 import com.jimbozhang.folioprism.data.web.WebDataUiState
-import com.jimbozhang.folioprism.domain.model.ChartSettings
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.platform.storage.StoragePaths
@@ -143,11 +142,24 @@ fun SettingsScreen(
           }
       ChartsSettingsCard(
           defaultFrom = defaultFrom,
+          mergeRelays = data.settings.charts.mergeCashRelays,
           onSetDefaultFrom = { date ->
             onUpdateData {
               it.copy(
                   settings =
-                      it.settings.copy(charts = ChartSettings(defaultFrom = date?.toString()))
+                      it.settings.copy(
+                          charts = it.settings.charts.copy(defaultFrom = date?.toString())
+                      )
+              )
+            }
+          },
+          onSetMergeRelays = { enabled ->
+            onUpdateData {
+              it.copy(
+                  settings =
+                      it.settings.copy(
+                          charts = it.settings.charts.copy(mergeCashRelays = enabled)
+                      )
               )
             }
           },
@@ -209,12 +221,15 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 }
 
 /**
- * The user's default start date for charts, with a way to clear it back to the built-in defaults.
+ * Chart display preferences: the default start date (clearable back to the built-in defaults)
+ * and the toggle for collapsing cash pass-through legs in rebalance stats.
  */
 @Composable
 private fun ChartsSettingsCard(
     defaultFrom: LocalDate?,
     onSetDefaultFrom: (LocalDate?) -> Unit,
+    mergeRelays: Boolean,
+    onSetMergeRelays: (Boolean) -> Unit,
 ) {
   var showPicker by remember { mutableStateOf(false) }
   val today = LocalDate.now()
@@ -250,6 +265,21 @@ private fun ChartsSettingsCard(
           modifier =
               Modifier.clickable(onClick = { onSetDefaultFrom(null) }).padding(vertical = 6.dp),
       )
+    }
+    HorizontalDivider(color = FolioDivider)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "调仓智能合并", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = "先卖出再经现金买入其他标的、金额相近时记为一笔调仓",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Switch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
     }
   }
   if (showPicker) {
