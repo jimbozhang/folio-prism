@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +62,8 @@ private enum class SettingsPage {
 @Composable
 fun SettingsScreen(
     data: PortfolioData,
+    isRefreshing: Boolean,
+    onForceRefresh: () -> Unit,
     onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
     onLookupInstrumentName: (Instrument, (String?) -> Unit) -> Unit,
     contentPadding: PaddingValues,
@@ -132,6 +135,30 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+    }
+
+    item {
+      SettingsCard("行情") {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(text = "强制全部刷新", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = "无视价格冻结区间，立即重新请求全部行情源",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Button(
+              onClick = onForceRefresh,
+              enabled = !isRefreshing,
+          ) {
+            Text(if (isRefreshing) "刷新中…" else "刷新")
+          }
+        }
       }
     }
 

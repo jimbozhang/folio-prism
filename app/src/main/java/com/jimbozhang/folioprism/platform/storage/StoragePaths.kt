@@ -24,6 +24,8 @@ object StoragePaths {
 
   fun priceHistoryFile(): File = File(dataDir(), "price-history.json")
 
+  fun quotesCacheFile(): File = File(dataDir(), "quotes-cache.json")
+
   fun backupDir(): File = File(dataDir(), "backups")
 
   fun logDir(): File = File(dataDir(), "logs")

@@ -89,6 +89,7 @@ fun FolioPrismApp(viewModel: AppViewModel = viewModel()) {
             historyState = historyState,
             onLoadHistory = viewModel::loadHistory,
             onRefresh = viewModel::refreshQuotes,
+            onForceRefresh = viewModel::forceRefreshQuotes,
             onUpdateData = viewModel::updateData,
             onFetchQuote = viewModel::fetchQuoteFor,
             onLookupInstrumentName = viewModel::lookupInstrumentName,
@@ -106,6 +107,7 @@ private fun MainScaffold(
     historyState: HistoryUiState,
     onLoadHistory: (java.time.LocalDate, java.time.LocalDate) -> Unit,
     onRefresh: () -> Unit,
+    onForceRefresh: () -> Unit,
     onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
     onFetchQuote: (Instrument) -> Unit,
     onLookupInstrumentName: (Instrument, (String?) -> Unit) -> Unit,
@@ -177,6 +179,8 @@ private fun MainScaffold(
       composable("settings") {
         SettingsScreen(
             data = data,
+            isRefreshing = isRefreshing,
+            onForceRefresh = onForceRefresh,
             onUpdateData = onUpdateData,
             onLookupInstrumentName = onLookupInstrumentName,
             contentPadding = PaddingValues(0.dp),

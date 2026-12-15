@@ -1,10 +1,12 @@
 package com.jimbozhang.folioprism.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jimbozhang.folioprism.FolioPrismApplication
 import com.jimbozhang.folioprism.data.price.OkHttpFetcher
+import com.jimbozhang.folioprism.data.price.QuoteCacheStore
 import com.jimbozhang.folioprism.data.price.QuoteService
 import com.jimbozhang.folioprism.data.price.SharedQuotes
 import com.jimbozhang.folioprism.data.store.PortfolioRepository
@@ -56,13 +58,16 @@ sealed interface AppUiState {
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
-  private val fetcher = OkHttpFetcher()
+  // Tighter timeouts than the default client: live quotes are small responses that must not
+  // stall the startup gate for long. History fetching uses its own default-timeout fetcher.
+  private val fetcher = OkHttpFetcher(OkHttpFetcher.quickClient())
   // The process-wide repository and price-history service: the UI and any
   // in-process service (web workbench upload/download included) share the
   // same in-memory state, so none can overwrite the other with stale data.
   private val app = application as FolioPrismApplication
   private val repository: PortfolioRepository = app.portfolioRepository
-  private val quoteService = QuoteService(fetcher)
+  private val quoteCacheStore = QuoteCacheStore(StoragePaths.quotesCacheFile())
+  private val quoteService = QuoteService(fetcher, cacheStore = quoteCacheStore)
   private val historicalService = app.historicalPriceService
 
   private val _state = MutableStateFlow<AppUiState>(AppUiState.Loading)
@@ -106,6 +111,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  /** Pull-to-refresh: same reuse rules as a cold start — frozen prices skip the network. */
   fun refreshQuotes() {
     viewModelScope.launch {
       val current = _state.value
@@ -117,6 +123,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = AppUiState.LoadingQuotes
       }
       fetchQuotes(data)
+    }
+  }
+
+  /** Settings-page force refresh: re-requests every source, ignoring the price freeze rules. */
+  fun forceRefreshQuotes() {
+    viewModelScope.launch {
+      val current = _state.value
+      if (current is AppUiState.Ready && current.refreshing) return@launch
+      val data = currentData() ?: return@launch
+      if (current is AppUiState.Ready) {
+        _state.value = current.copy(refreshing = true)
+      } else {
+        _state.value = AppUiState.LoadingQuotes
+      }
+      fetchQuotes(data, force = true)
     }
   }
 
@@ -313,10 +334,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  private suspend fun fetchQuotes(data: PortfolioData) {
+  private suspend fun fetchQuotes(data: PortfolioData, force: Boolean = false) {
     val positions = EventReplay.replay(data.events)
     val snapshot =
-        runCatching { quoteService.fetch(data, positions) }
+        runCatching { quoteService.fetch(data, positions, force = force) }
             .getOrElse { t ->
               QuoteSnapshot(
                   failures =
@@ -335,6 +356,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                   logs = listOf("quote service failed: ${t.message}"),
               )
             }
+    Log.d(
+        "FolioPrismQuote",
+        "force=$force failures=${snapshot.failures.size} " + snapshot.logs.joinToString(" | "),
+    )
     // The LAN web workbench serves this snapshot instead of fetching its
     // own quotes, so it always shows the same prices as the phone.
     SharedQuotes.publish(snapshot)
