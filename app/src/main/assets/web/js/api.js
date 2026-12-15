@@ -41,6 +41,10 @@ const Api = {
     return this.sendRaw('POST', '/api/upload', rawJson);
   },
 
+  uploadPriceHistory(rawJson) {
+    return this.sendRaw('POST', '/api/history/upload', rawJson);
+  },
+
   /** Raw binary upload; the filename travels as the `name` query param. */
   async uploadApk(file) {
     const path = '/api/apk?name=' + encodeURIComponent(file.name);

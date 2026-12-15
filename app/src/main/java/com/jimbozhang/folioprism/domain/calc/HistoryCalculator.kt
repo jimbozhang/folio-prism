@@ -5,7 +5,7 @@ import com.jimbozhang.folioprism.domain.history.DailyFlow
 import com.jimbozhang.folioprism.domain.history.DailyPortfolioValue
 import com.jimbozhang.folioprism.domain.history.HistoryResult
 import com.jimbozhang.folioprism.domain.history.InstrumentPnl
-import com.jimbozhang.folioprism.domain.history.PriceCacheData
+import com.jimbozhang.folioprism.domain.history.PriceHistoryData
 import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
@@ -36,7 +36,7 @@ object HistoryCalculator {
    */
   fun build(
       data: PortfolioData,
-      cache: PriceCacheData,
+      history: PriceHistoryData,
       currentFxRates: Map<String, BigDecimal>,
       from: LocalDate,
       to: LocalDate,
@@ -46,7 +46,7 @@ object HistoryCalculator {
     val livePrices = if (to == LocalDate.now()) currentPrices else emptyMap()
     val provider =
         HistoricalPriceProvider(
-            cache = cache,
+            history = history,
             currentFxRates = currentFxRates,
             eventPrices = eventPrices,
             currentPrices = livePrices,

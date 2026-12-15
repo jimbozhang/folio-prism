@@ -1,10 +1,12 @@
 package com.jimbozhang.folioprism.data.web
 
+import com.jimbozhang.folioprism.data.history.PriceHistoryRepository
 import com.jimbozhang.folioprism.data.json.PortfolioJson
 import com.jimbozhang.folioprism.data.price.LivePriceProvider
 import com.jimbozhang.folioprism.data.store.PortfolioRepository
 import com.jimbozhang.folioprism.domain.calc.EventReplay
 import com.jimbozhang.folioprism.domain.calc.SnapshotCalculator
+import com.jimbozhang.folioprism.domain.history.PriceHistoryData
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
@@ -19,6 +21,10 @@ import java.io.File
 import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+
+/** Strict history decoder for uploaded files: unknown keys are rejected. */
+private val HISTORY_JSON = Json { ignoreUnknownKeys = false }
 
 /**
  * Read-only computation plus ledger writes for the web UI. Computations call the same domain engine
@@ -29,11 +35,36 @@ class WebPortfolioApi(
     private val repository: PortfolioRepository,
     private val dataFile: File,
     private val quotes: QuoteSource,
+    private val priceHistoryRepository: PriceHistoryRepository,
+    /** Called after a price-history upload so the app drops its in-memory snapshot. */
+    private val onPriceHistoryReplaced: () -> Unit = {},
     private val today: () -> LocalDate = { LocalDate.now() },
 ) : WebApi {
 
   override suspend fun portfolio(): String? =
       if (dataFile.exists()) runCatching { dataFile.readText() }.getOrNull() else null
+
+  override suspend fun priceHistory(): String? = priceHistoryRepository.raw()
+
+  override suspend fun replacePriceHistory(rawJson: String): WriteResult {
+    // Strict decode with the app's history schema: incompatible or unknown
+    // keys are rejected before touching the file.
+    val history =
+        runCatching { HISTORY_JSON.decodeFromString<PriceHistoryData>(rawJson) }
+            .getOrElse {
+              return WriteResult.Invalid("文件格式不兼容")
+            }
+    if (history.schemaVersion != PriceHistoryData().schemaVersion) {
+      return WriteResult.Invalid("文件格式不兼容")
+    }
+    val saved =
+        runCatching { priceHistoryRepository.save(history) }
+            .getOrElse {
+              return WriteResult.Failed(it.message ?: "保存失败")
+            }
+    onPriceHistoryReplaced()
+    return WriteResult.Ok(saved.updatedAt)
+  }
 
   override suspend fun replaceData(rawJson: String): WriteResult {
     // Strict decode with the app's data-file serializer: incompatible

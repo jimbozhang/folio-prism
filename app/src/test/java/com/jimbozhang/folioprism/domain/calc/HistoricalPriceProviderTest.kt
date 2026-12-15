@@ -1,8 +1,8 @@
 package com.jimbozhang.folioprism.domain.calc
 
 import com.jimbozhang.folioprism.domain.assertDecimal
-import com.jimbozhang.folioprism.domain.history.CachedSeries
-import com.jimbozhang.folioprism.domain.history.PriceCacheData
+import com.jimbozhang.folioprism.domain.history.PriceHistoryData
+import com.jimbozhang.folioprism.domain.history.PriceSeries
 import com.jimbozhang.folioprism.domain.money.bd
 import java.time.LocalDate
 import org.junit.Assert.assertFalse
@@ -20,30 +20,30 @@ class HistoricalPriceProviderTest {
       mapOf(instrument to listOf(PricePoint(day1, bd("100")), PricePoint(day11, bd("120"))))
 
   @Test
-  fun onlineCacheWinsOverInterpolation() {
-    val cache =
-        PriceCacheData(
-            quotes = mapOf(instrument to CachedSeries(auto = mapOf("2026-01-06" to "200")))
+  fun storedHistoryWinsOverInterpolation() {
+    val history =
+        PriceHistoryData(
+            quotes = mapOf(instrument to PriceSeries(auto = mapOf("2026-01-06" to "200")))
         )
-    val provider = HistoricalPriceProvider(cache, emptyMap(), points)
+    val provider = HistoricalPriceProvider(history, emptyMap(), points)
 
     assertDecimal("200", provider.price(instrument, day6))
-    // The cache's previous close is preferred over interpolating.
+    // The stored previous close is preferred over interpolating.
     assertDecimal("200", provider.price(instrument, day11))
-    // No cache near day2: fall back to the known points.
+    // No history near day2: fall back to the known points.
     assertDecimal("102", provider.price(instrument, day2))
     assertTrue(provider.usedInterpolation)
   }
 
   @Test
-  fun currentPriceOverridesCacheAtAsOfDateOnly() {
-    val cache =
-        PriceCacheData(
-            quotes = mapOf(instrument to CachedSeries(auto = mapOf("2026-01-06" to "200")))
+  fun currentPriceOverridesHistoryAtAsOfDateOnly() {
+    val history =
+        PriceHistoryData(
+            quotes = mapOf(instrument to PriceSeries(auto = mapOf("2026-01-06" to "200")))
         )
     val provider =
         HistoricalPriceProvider(
-            cache,
+            history,
             emptyMap(),
             points,
             currentPrices = mapOf(instrument to bd("250")),
@@ -58,7 +58,7 @@ class HistoricalPriceProviderTest {
 
   @Test
   fun interpolationFillsOnlyMissingDates() {
-    val provider = HistoricalPriceProvider(PriceCacheData(), emptyMap(), points)
+    val provider = HistoricalPriceProvider(PriceHistoryData(), emptyMap(), points)
 
     assertDecimal("102", provider.price(instrument, day2))
     assertDecimal("110", provider.price(instrument, day6))

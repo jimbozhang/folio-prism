@@ -91,6 +91,25 @@ async function boot() {
     });
   });
 
+  // Data-backup dropdown: toggles on the trigger, closes on outside click,
+  // Escape, or after choosing an item.
+  const menuBtn = document.getElementById('data-menu-btn');
+  const menu = document.getElementById('data-menu');
+  function closeMenu() { menu.classList.add('hidden'); }
+  menuBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    menu.classList.toggle('hidden');
+  });
+  document.addEventListener('click', function (e) {
+    if (!menu.contains(e.target)) closeMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeMenu();
+  });
+  menu.querySelectorAll('.menu-item').forEach(function (item) {
+    item.addEventListener('click', closeMenu);
+  });
+
   // Data file download: the server answers with Content-Disposition
   // attachment, so the browser saves it without leaving this page.
   document.getElementById('download-data').addEventListener('click', function () {
@@ -133,6 +152,48 @@ async function boot() {
     } finally {
       btn.disabled = false;
       btn.textContent = '上传数据';
+    }
+  });
+
+  // Price history download: same attachment pattern as the data file.
+  document.getElementById('download-history').addEventListener('click', function () {
+    window.location.href = '/api/history/download';
+  });
+
+  // Price history upload: only a file literally named price-history.json is
+  // accepted; format compatibility is enforced server-side before the
+  // on-device file is replaced.
+  const historyFile = document.getElementById('history-file');
+  document.getElementById('upload-history').addEventListener('click', function () {
+    historyFile.click();
+  });
+  historyFile.addEventListener('change', async function () {
+    const file = historyFile.files && historyFile.files[0];
+    historyFile.value = '';
+    if (!file) return;
+    if (file.name !== 'price-history.json') {
+      showToast('上传文件名必须为 price-history.json', true);
+      return;
+    }
+    let text;
+    try {
+      text = await file.text();
+      JSON.parse(text);
+    } catch (e) {
+      showToast('文件内容不是有效的 JSON', true);
+      return;
+    }
+    const btn = document.getElementById('upload-history');
+    btn.disabled = true;
+    btn.textContent = '上传中…';
+    try {
+      await Api.uploadPriceHistory(text);
+      showToast('价格历史已更新');
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '上传价格历史';
     }
   });
 

@@ -104,6 +104,36 @@ button { font: inherit; }
 .btn.danger:hover { background: #fceee9; }
 .btn.ghost { background: transparent; }
 
+/* Dropdown menu anchored to its trigger button (topbar data-backup menu). */
+.menu-wrap { position: relative; }
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  min-width: 168px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--card);
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.menu-item {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item:hover { background: #f5f5f4; }
+.menu-sep { height: 1px; background: var(--divider); margin: 4px 6px; }
+
 #app { max-width: 1440px; margin: 0 auto; padding: 22px 20px 60px; }
 
 .page { display: flex; flex-direction: column; gap: 16px; }

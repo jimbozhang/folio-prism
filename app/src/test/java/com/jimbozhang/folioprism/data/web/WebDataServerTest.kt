@@ -120,6 +120,27 @@ class WebDataServerTest {
   }
 
   @Test
+  fun priceHistoryDownloadAndUploadAreServed() {
+    val download = request("GET", "/api/history/download")
+    assertEquals(200, download.first)
+    assertTrue(download.third.orEmpty().contains("application/json"))
+    assertTrue(download.second.contains("\"schemaVersion\":1"))
+
+    val connection = URL(base + "/api/history/download").openConnection() as HttpURLConnection
+    assertEquals(
+        "attachment; filename=\"price-history.json\"",
+        connection.getHeaderField("Content-Disposition"),
+    )
+
+    val body = """{"schemaVersion":1,"updatedAt":"","quotes":{}}"""
+    val uploaded = request("POST", "/api/history/upload", body)
+    assertEquals(200, uploaded.first)
+    assertEquals(body, api.lastHistoryUploadBody)
+    assertEquals(405, request("GET", "/api/history/upload").first)
+    assertEquals(405, request("POST", "/api/history/download").first)
+  }
+
+  @Test
   fun unknownApiPathsAreNotFound() {
     assertEquals(404, request("GET", "/api/nope").first)
     assertEquals(405, request("GET", "/api/events").first)
@@ -175,6 +196,7 @@ class WebDataServerTest {
     var lastUpdateBody: String? = null
     var lastDeleteId: String? = null
     var lastUploadBody: String? = null
+    var lastHistoryUploadBody: String? = null
     var lastApkName: String? = null
     var lastApkSourceLength: Long? = null
     var writeResult: WriteResult = WriteResult.Ok("v1")
@@ -184,6 +206,13 @@ class WebDataServerTest {
 
     override suspend fun replaceData(rawJson: String): WriteResult {
       lastUploadBody = rawJson
+      return WriteResult.Ok("v-uploaded")
+    }
+
+    override suspend fun priceHistory(): String? = """{"schemaVersion":1,"quotes":{}}"""
+
+    override suspend fun replacePriceHistory(rawJson: String): WriteResult {
+      lastHistoryUploadBody = rawJson
       return WriteResult.Ok("v-uploaded")
     }
 

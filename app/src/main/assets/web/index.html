@@ -21,10 +21,19 @@
   </nav>
   <div class="status">
     <span id="as-of" class="muted"></span>
-    <button id="download-data" class="btn ghost">下载数据</button>
-    <button id="upload-data" class="btn ghost">上传数据</button>
+    <div class="menu-wrap">
+      <button id="data-menu-btn" class="btn ghost">数据备份 ▾</button>
+      <div id="data-menu" class="menu hidden">
+        <button id="download-data" class="menu-item">下载数据</button>
+        <button id="upload-data" class="menu-item">上传数据</button>
+        <div class="menu-sep"></div>
+        <button id="download-history" class="menu-item">下载价格历史</button>
+        <button id="upload-history" class="menu-item">上传价格历史</button>
+      </div>
+    </div>
     <button id="upload-apk" class="btn ghost">上传APK</button>
     <input id="upload-file" type="file" accept=".json,application/json" hidden>
+    <input id="history-file" type="file" accept=".json,application/json" hidden>
     <input id="apk-file" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
   </div>
 </header>

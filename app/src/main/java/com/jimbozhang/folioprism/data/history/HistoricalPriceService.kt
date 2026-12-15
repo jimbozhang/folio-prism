@@ -6,15 +6,23 @@ import com.jimbozhang.folioprism.data.json.string
 import com.jimbozhang.folioprism.data.json.stringValue
 import com.jimbozhang.folioprism.data.price.HttpFetcher
 import com.jimbozhang.folioprism.domain.calc.localDate
-import com.jimbozhang.folioprism.domain.history.CachedSeries
-import com.jimbozhang.folioprism.domain.history.PriceCacheData
+import com.jimbozhang.folioprism.domain.history.PriceHistoryData
+import com.jimbozhang.folioprism.domain.history.PriceSeries
+import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.CategoryIds
+import com.jimbozhang.folioprism.domain.model.Event
+import com.jimbozhang.folioprism.domain.model.ExpenseEvent
+import com.jimbozhang.folioprism.domain.model.ExternalDirection
+import com.jimbozhang.folioprism.domain.model.ExternalEvent
+import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
+import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
+import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.QuoteMode
+import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
-import com.jimbozhang.folioprism.domain.model.positionRefs
 import java.math.BigDecimal
 import java.time.DayOfWeek
 import java.time.Instant
@@ -31,31 +39,43 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 
-data class HistoricalFetchResult(val cache: PriceCacheData, val logs: List<String>)
+/** Outcome of one maintenance run: the updated history plus per-instrument log lines. */
+data class HistoryMaintenanceResult(val history: PriceHistoryData, val logs: List<String>)
 
+/**
+ * One holding window of an instrument: prices are needed from [from] (the day the position opened)
+ * to [to] (the day it closed, or today while still held). The gap between a close and a later
+ * repurchase is deliberately not covered — there is no position to value in it.
+ */
+data class LifecycleWindow(val from: LocalDate, val to: LocalDate)
+
+/**
+ * Maintains the complete price history of every held instrument: for each instrument, the holding
+ * windows are derived from the event ledger (quantity opens, adjustments and transfers in and out),
+ * and any window the stored history does not cover is fetched from the routed source and merged.
+ * Maintenance runs at startup and after data changes; charts then read the stored history and never
+ * fetch anything themselves.
+ */
 class HistoricalPriceService(
     private val fetcher: HttpFetcher,
-    private val cacheRepository: PriceCacheRepository,
+    private val historyRepository: PriceHistoryRepository,
     private val retryCount: Int = 1,
     private val now: () -> String = { OffsetDateTime.now().toString() },
     // How long to refrain from retrying an instrument after a failed fetch, so
-    // a failing/rate-limited source isn't hammered on every range change.
+    // a failing/rate-limited source isn't hammered within one session.
     private val failureBackoffMs: Long = 60_000L,
-    // After a successful fetch that still cannot cover the range end (the
-    // source has no data near the end, e.g. a delisted instrument), refrain
-    // from re-fetching it for this long so it cannot drive a network request
-    // and a "fetching" status on every load.
-    private val exhaustionTtlMs: Long = 24 * 60 * 60 * 1000L,
-    // Longest retry window for a source whose fetches keep failing: the
-    // window doubles with each consecutive failure (starting from
-    // exhaustionTtlMs), so a permanently failing source is probed at most
-    // once every few weeks instead of on every app start.
-    private val failureRetryCapMs: Long = 30 * 24 * 60 * 60 * 1000L,
+    // Base length of the escalating retry window armed by a REPEATED failure
+    // (or by a fetch that succeeded but still could not cover the windows,
+    // e.g. a delisted instrument): the window doubles with each consecutive
+    // failure, so a permanently failing source is probed at most once every
+    // few weeks instead of on every app start.
+    private val retryBaseMs: Long = 24 * 60 * 60 * 1000L,
+    private val retryCapMs: Long = 30 * 24 * 60 * 60 * 1000L,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
   private val json = Json { ignoreUnknownKeys = true }
   private val chinaZone = ZoneId.of("Asia/Shanghai")
-  private var memoryCache: PriceCacheData? = null
+  private var memoryHistory: PriceHistoryData? = null
   // InstrumentId -> wall-clock millis of its last failed fetch. Backs the
   // negative cache: a recently failed instrument is not retried within the
   // backoff window. Kept in memory only; a fresh session retries freely.
@@ -65,19 +85,33 @@ class HistoricalPriceService(
   private val onExchange = Regex("^[15]\\d{5}$")
   private val usTicker = Regex("^[A-Z]{2,5}$")
 
-  suspend fun fetchAndCache(
-      data: PortfolioData,
-      from: LocalDate,
-      to: LocalDate,
-  ): HistoricalFetchResult {
+  /**
+   * The stored history for pure reads (chart computation). Loads from disk once per session;
+   * maintenance keeps the in-memory copy current.
+   */
+  suspend fun snapshot(): PriceHistoryData =
+      memoryHistory ?: historyRepository.load().also { memoryHistory = it }
+
+  /**
+   * Drops the in-memory copy so the next [snapshot] re-reads the file (e.g. after a web upload).
+   */
+  fun invalidate() {
+    memoryHistory = null
+  }
+
+  /**
+   * Fetches whatever holding windows of [data] are not covered yet, up to [today]. Instruments with
+   * no price source (cash, manual, unknown) are skipped with a log line; covered instruments cost
+   * nothing. Returns the updated history and per-instrument logs.
+   */
+  suspend fun maintain(data: PortfolioData, today: LocalDate): HistoryMaintenanceResult {
     val logs = mutableListOf<String>()
-    var cache = memoryCache ?: cacheRepository.load().also { memoryCache = it }
-    var cacheChanged = false
-    val fetchFrom = from.minusDays(10)
+    var history = snapshot()
+    var changed = false
+    val windows = lifecycleWindows(data, today)
 
-    val instruments = instrumentsPresentIn(data, to)
-
-    instruments.forEach { instrument ->
+    data.instruments.forEach { instrument ->
+      val instrumentWindows = windows[instrument.id] ?: return@forEach
       val source = route(instrument)
       when (source) {
         HistorySource.CASH -> return@forEach
@@ -94,159 +128,217 @@ class HistoricalPriceService(
         else -> Unit
       }
 
-      if (isCovered(cache.quotes[instrument.id], from, to)) {
-        logs += "history cached: ${instrument.code}"
+      val uncovered = instrumentWindows.filterNot { isCovered(history.quotes[instrument.id], it) }
+      if (uncovered.isEmpty()) {
+        // Every window is stored: drop any stale failure records so they
+        // cannot suppress a later genuine refetch.
+        val current = history.quotes[instrument.id]
+        if (current != null && (current.lastFailedAtMs != null || current.retryUntilMs != null)) {
+          history =
+              history.copy(
+                  quotes =
+                      history.quotes +
+                          (instrument.id to
+                              current.copy(lastFailedAtMs = null, retryUntilMs = null))
+              )
+          changed = true
+        }
+        logs += "history complete: ${instrument.code}"
         return@forEach
       }
 
-      if (inBackoff(instrument.id)) {
+      if (inRetryBackoff(instrument.id, history)) {
         logs += "history backoff: ${instrument.code}"
         return@forEach
       }
 
-      if (isExhausted(cache, instrument.id)) {
-        // Distinguish the two ways an instrument can be exhausted: a
-        // source that keeps failing (lastFailedAtMs set) vs. a source
-        // that answers but has no data near the range end.
-        logs +=
-            if (cache.quotes[instrument.id]?.lastFailedAtMs != null) {
-              "history backoff (failed source): ${instrument.code}"
-            } else {
-              "history exhausted: ${instrument.code}"
+      var failure: String? = null
+      var fetchedSource: String? = null
+      uncovered.forEach { window ->
+        val result =
+            try {
+              Result.success(fetchSeries(source, instrument, window.from, window.to))
+            } catch (e: CancellationException) {
+              // A superseded maintenance run was cancelled; stop fetching
+              // instead of iterating the remaining windows.
+              throw e
+            } catch (e: Exception) {
+              Result.failure(e)
             }
-        return@forEach
+        result
+            .onSuccess { series ->
+              history =
+                  historyRepository.mergeSeries(
+                      history = history,
+                      instrumentId = instrument.id,
+                      prices = series.prices,
+                      source = series.source,
+                      fetchedAt = now(),
+                  )
+              changed = true
+              fetchedSource = series.source
+              logs += "history ok: ${instrument.code} (${series.source})"
+            }
+            .onFailure { if (failure == null) failure = it.message }
       }
 
-      val result =
-          try {
-            Result.success(
-                when (source) {
-                  HistorySource.FUND -> fetchFundHistory(instrument, fetchFrom, to)
-                  HistorySource.TENCENT -> fetchTencentHistory(instrument, fetchFrom, to)
-                  HistorySource.EASTMONEY_KLINE ->
-                      try {
-                        fetchEastMoneyKline(instrument, fetchFrom, to)
-                      } catch (e: CancellationException) {
-                        throw e
-                      } catch (e: Exception) {
-                        // Eastmoney unreachable or empty for this code: fall
-                        // back to the tencent kline so the bond still gets
-                        // whatever sparse data that source has.
-                        fetchTencentHistory(instrument, fetchFrom, to)
-                      }
-                  HistorySource.US_SINA -> fetchSinaUsHistory(instrument, fetchFrom, to)
-                  HistorySource.GOLD_SINA -> fetchSinaGoldHistory(fetchFrom, to)
-                  else -> error("unexpected history source: $source")
-                }
-            )
-          } catch (e: CancellationException) {
-            // A superseded load was cancelled; stop fetching instead of
-            // iterating the remaining instruments.
-            throw e
-          } catch (e: Exception) {
-            Result.failure(e)
-          }
-      result
-          .onSuccess { series ->
-            cache =
-                cacheRepository.mergeSeries(
-                    cache = cache,
-                    instrumentId = instrument.id,
-                    prices = series.prices,
-                    source = series.source,
-                    fetchedAt = now(),
-                )
-            cacheChanged = true
-            lastFailedAt.remove(instrument.id)
-            logs += "history ok: ${instrument.code} (${series.source})"
-            val merged = cache.quotes[instrument.id]
-            if (merged != null) {
-              if (!isCovered(merged, from, to)) {
-                // The source answered but still has no data within the
-                // requested end: it is exhausted (delisted, retired,
-                // ...). Record that, so neither a network request nor a
-                // "fetching" status repeats for it on every load until
-                // the window elapses and one more probe is made.
-                cache =
-                    cache.copy(
-                        quotes =
-                            cache.quotes +
-                                (instrument.id to
-                                    merged.copy(
-                                        lastFailedAtMs = null,
-                                        exhaustedUntilMs = (clockMs() + exhaustionTtlMs).toString(),
-                                    ))
-                    )
-                logs += "history exhausted: ${instrument.code} (data ends ${maxCachedDate(merged)})"
-              } else if (merged.lastFailedAtMs != null || merged.exhaustedUntilMs != null) {
-                // The range is covered again: drop the records so they
-                // cannot suppress a later genuine refetch.
-                cache =
-                    cache.copy(
-                        quotes =
-                            cache.quotes +
-                                (instrument.id to
-                                    merged.copy(
-                                        lastFailedAtMs = null,
-                                        exhaustedUntilMs = null,
-                                    ))
-                    )
-              }
-            }
-          }
-          .onFailure {
-            // A real (non-cancellation) failure: back off retries for this
-            // instrument so a failing source isn't hammered.
-            lastFailedAt[instrument.id] = clockMs()
-            logs += "history failed: ${instrument.code}: ${it.message}"
-            // Also record the failure in the persisted cache: the in-memory
-            // backoff is wiped on every restart, so without this a source
-            // that always fails would drive a fetch — and a "fetching"
-            // status — on every app start. While failures keep happening
-            // the retry window is remembered across sessions and escalates
-            // (doubling, capped at failureRetryCapMs), so a permanently
-            // failing source is probed at most every few weeks.
-            cache =
-                cache.copy(
+      val stillUncovered = uncovered.filterNot { isCovered(history.quotes[instrument.id], it) }
+      when {
+        failure != null -> {
+          // A real (non-cancellation) failure: back off retries so a failing
+          // source isn't hammered, and remember the failure in the stored
+          // history — the in-memory backoff is wiped on every restart.
+          lastFailedAt[instrument.id] = clockMs()
+          history =
+              history.copy(
+                  quotes =
+                      history.quotes +
+                          (instrument.id to
+                              newFailureRecord(
+                                  history.quotes[instrument.id] ?: PriceSeries(),
+                                  clockMs(),
+                              ))
+              )
+          changed = true
+          logs += "history failed: ${instrument.code}: $failure"
+        }
+
+        stillUncovered.isNotEmpty() -> {
+          // The source answered but still cannot cover the windows (e.g. a
+          // delisted instrument, or a holiday stretch): treat it like a
+          // failure for backoff purposes so it is not chased on every start.
+          lastFailedAt[instrument.id] = clockMs()
+          history =
+              history.copy(
+                  quotes =
+                      history.quotes +
+                          (instrument.id to
+                              newFailureRecord(
+                                  history.quotes[instrument.id] ?: PriceSeries(),
+                                  clockMs(),
+                              ))
+              )
+          changed = true
+          logs +=
+              "history incomplete: ${instrument.code} " +
+                  "(data ends ${maxHistoryDate(history.quotes[instrument.id])})"
+        }
+
+        else -> {
+          // Full coverage: drop the failure records so a later genuine gap
+          // is not suppressed by a stale record.
+          lastFailedAt.remove(instrument.id)
+          val current = history.quotes[instrument.id]
+          if (current != null && (current.lastFailedAtMs != null || current.retryUntilMs != null)) {
+            history =
+                history.copy(
                     quotes =
-                        cache.quotes +
+                        history.quotes +
                             (instrument.id to
-                                newFailureRecord(
-                                    cache.quotes[instrument.id] ?: CachedSeries(),
-                                    clockMs(),
-                                ))
+                                current.copy(lastFailedAtMs = null, retryUntilMs = null))
                 )
-            cacheChanged = true
+            changed = true
           }
+        }
+      }
     }
 
-    if (cacheChanged) {
-      cache = cacheRepository.save(cache)
-      memoryCache = cache
+    if (changed) {
+      history = historyRepository.save(history)
+      memoryHistory = history
     }
-    return HistoricalFetchResult(cache, logs)
+    return HistoryMaintenanceResult(history, logs)
   }
 
   /**
-   * A cached series is sufficient when it has a close within 30 days before the requested start
-   * (the provider's look-back window) and a close near the requested end: on or after the last
-   * weekday up to [to] minus three days, which covers weekends and short holidays. A staler series
-   * must be refetched: otherwise the history silently values the range start with an old close (up
-   * to the provider's look-back) while the end uses live prices, so days outside the selected range
-   * leak into its profit or loss. Longer holidays are covered by the exhaustion record instead of
-   * by a lax freshness bound.
+   * The holding windows of every instrument in [data], as of [today]: intervals on which the
+   * instrument's cumulative quantity (summed across institutions) is positive. A window opens on
+   * the day the quantity turns positive and closes on the day it turns zero or negative again; an
+   * instrument still held ends at [today]. Repurchases open a second window; the gap between a
+   * close and the repurchase is not a window and never fetched.
    */
-  private fun isCovered(series: CachedSeries?, from: LocalDate, to: LocalDate): Boolean {
-    if (series == null) return false
-    val dates =
-        (series.auto.keys + series.manual.keys).mapNotNull {
-          runCatching { LocalDate.parse(it) }.getOrNull()
+  fun lifecycleWindows(data: PortfolioData, today: LocalDate): Map<String, List<LifecycleWindow>> {
+    val cumulative = mutableMapOf<String, BigDecimal>()
+    val openAt = mutableMapOf<String, LocalDate>()
+    val windows = mutableMapOf<String, MutableList<LifecycleWindow>>()
+    data.events
+        .filter { !it.localDate().isAfter(today) }
+        .sortedBy { it.localDate() }
+        .forEach { event ->
+          val date = event.localDate()
+          quantityDeltas(event).forEach { (instrumentId, delta) ->
+            val before = cumulative[instrumentId] ?: BigDecimal.ZERO
+            val after = before.add(delta)
+            cumulative[instrumentId] = after
+            if (before.signum() <= 0 && after.signum() > 0) {
+              openAt[instrumentId] = date
+            } else if (before.signum() > 0 && after.signum() <= 0) {
+              val start = openAt.remove(instrumentId)
+              if (start != null) {
+                windows.getOrPut(instrumentId) { mutableListOf() } += LifecycleWindow(start, date)
+              }
+            }
+          }
         }
+    openAt.forEach { (instrumentId, start) ->
+      windows.getOrPut(instrumentId) { mutableListOf() } += LifecycleWindow(start, today)
+    }
+    return windows
+  }
+
+  /**
+   * The per-instrument quantity deltas one event applies, mirroring the ledger replay rules. Cash
+   * instruments track amounts as quantities; they are routed away before any fetching.
+   */
+  private fun quantityDeltas(event: Event): Map<String, BigDecimal> {
+    val deltas = mutableMapOf<String, BigDecimal>()
+
+    fun add(ref: PositionRef, delta: BigDecimal) {
+      deltas[ref.instrumentId] = (deltas[ref.instrumentId] ?: BigDecimal.ZERO).add(delta)
+    }
+
+    when (event) {
+      is OpeningEvent -> add(event.position, event.quantity ?: event.amount ?: BigDecimal.ZERO)
+      is TransferEvent -> {
+        add(event.from, event.fromQuantity.negate())
+        add(event.to, event.toQuantity)
+        val feePosition = event.feePosition
+        val feeAmount = event.feeAmount
+        if (feePosition != null && feeAmount != null) {
+          add(feePosition, feeAmount.negate())
+        }
+      }
+      is IncomeEvent -> add(event.destination, event.amount)
+      is ExpenseEvent -> event.position?.let { add(it, event.amount.negate()) }
+      is ExternalEvent ->
+          add(
+              event.position,
+              if (event.direction == ExternalDirection.IN) event.amount else event.amount.negate(),
+          )
+      is AdjustmentEvent ->
+          add(event.position, event.deltaQuantity ?: event.deltaAmount ?: BigDecimal.ZERO)
+    }
+    return deltas.filterValues { it.signum() != 0 }
+  }
+
+  /**
+   * A stored series covers a window when it has a close within 30 days before the window start (the
+   * provider's look-back window) and a close near the window end: on or after the last weekday up
+   * to the window end minus three days, which covers weekends and short holidays.
+   */
+  private fun isCovered(series: PriceSeries?, window: LifecycleWindow): Boolean {
+    if (series == null) return false
+    val dates = seriesDates(series)
     if (dates.isEmpty()) return false
-    val hasStart = dates.any { !it.isBefore(from.minusDays(30)) && !it.isAfter(from) }
-    val hasEnd = dates.any { !it.isBefore(lastWeekday(to).minusDays(3)) }
+    val hasStart = dates.any { !it.isBefore(window.from.minusDays(30)) && !it.isAfter(window.from) }
+    val hasEnd = dates.any { !it.isBefore(lastWeekday(window.to).minusDays(3)) }
     return hasStart && hasEnd
   }
+
+  private fun seriesDates(series: PriceSeries): List<LocalDate> =
+      (series.auto.keys + series.manual.keys).mapNotNull {
+        runCatching { LocalDate.parse(it) }.getOrNull()
+      }
 
   /** The last weekday on or before [date]: exchanges are closed on weekends. */
   private fun lastWeekday(date: LocalDate): LocalDate {
@@ -258,80 +350,63 @@ class HistoricalPriceService(
   }
 
   /**
-   * Instruments referenced by events on or before [to] that the portfolio holds, in stable order.
+   * True when [instrumentId] failed a recent fetch (in-memory) or carries a persisted escalating
+   * retry window, so it should not be retried yet.
    */
-  private fun instrumentsPresentIn(data: PortfolioData, to: LocalDate): List<Instrument> {
-    val instrumentIds =
-        data.events
-            .filter { !it.localDate().isAfter(to) }
-            .flatMap { it.positionRefs() }
-            .map { it.instrumentId }
-            .toSet()
-    return instrumentIds.mapNotNull { data.instrument(it) }
+  private fun inRetryBackoff(instrumentId: String, history: PriceHistoryData): Boolean {
+    val failedAt = lastFailedAt[instrumentId]
+    if (failedAt != null && clockMs() - failedAt < failureBackoffMs) return true
+    val retryUntil = history.quotes[instrumentId]?.retryUntilMs?.toLongOrNull() ?: return false
+    return clockMs() < retryUntil
   }
 
   /**
-   * True when [instrumentId] failed a recent fetch and is still inside the backoff window, so it
-   * should not be retried yet.
+   * The stored failure record after a fetch that failed or could not cover the windows: [prev]'s
+   * lastFailedAtMs is updated to now, and a REPEATED record arms an escalating retry window in
+   * [PriceSeries.retryUntilMs] — doubling from retryBaseMs on each consecutive failure, capped at
+   * retryCapMs. The first record arms no window: the next start still retries once, so a transient
+   * failure self-heals without a full day of quiet.
    */
-  private fun inBackoff(instrumentId: String): Boolean {
-    val failedAt = lastFailedAt[instrumentId] ?: return false
-    return clockMs() - failedAt < failureBackoffMs
-  }
-
-  /**
-   * Whether a recent successful fetch proved that the source of [instrumentId] has no data near the
-   * requested range end (e.g. a delisted or retired instrument): until the recorded moment another
-   * fetch would only return the same stale data, so it must neither be issued nor announced as
-   * "fetching".
-   */
-  private fun isExhausted(cache: PriceCacheData, instrumentId: String): Boolean {
-    val until = cache.quotes[instrumentId]?.exhaustedUntilMs?.toLongOrNull() ?: return false
-    return clockMs() < until
-  }
-
-  /**
-   * The persisted failure record after a failed fetch: [prev]'s lastFailedAtMs is updated to now,
-   * and a REPEATED failure (a record already existed) arms an escalating retry window in
-   * [CachedSeries.exhaustedUntilMs] — doubling from exhaustionTtlMs on each consecutive failure,
-   * capped at failureRetryCapMs. The first recorded failure arms no window: the next start still
-   * retries once, so a transient failure self-heals without a full day of quiet.
-   */
-  private fun newFailureRecord(prev: CachedSeries, nowMs: Long): CachedSeries {
+  private fun newFailureRecord(prev: PriceSeries, nowMs: Long): PriceSeries {
     if (prev.lastFailedAtMs == null) {
       return prev.copy(lastFailedAtMs = nowMs.toString())
     }
     val prevWindowMs =
-        prev.exhaustedUntilMs?.toLongOrNull()?.minus(prev.lastFailedAtMs.toLongOrNull() ?: 0L) ?: 0L
-    val nextWindowMs = minOf(failureRetryCapMs, maxOf(exhaustionTtlMs, prevWindowMs * 2))
+        prev.retryUntilMs?.toLongOrNull()?.minus(prev.lastFailedAtMs.toLongOrNull() ?: 0L) ?: 0L
+    val nextWindowMs = minOf(retryCapMs, maxOf(retryBaseMs, prevWindowMs * 2))
     return prev.copy(
         lastFailedAtMs = nowMs.toString(),
-        exhaustedUntilMs = (nowMs + nextWindowMs).toString(),
+        retryUntilMs = (nowMs + nextWindowMs).toString(),
     )
   }
 
-  private fun maxCachedDate(series: CachedSeries?): LocalDate? {
-    if (series == null) return null
-    return (series.auto.keys + series.manual.keys)
-        .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
-        .maxOrNull()
-  }
+  private fun maxHistoryDate(series: PriceSeries?): LocalDate? =
+      seriesDates(series ?: PriceSeries()).maxOrNull()
 
-  /**
-   * Whether loading [from, to] for [data] would issue any network request: some held instrument is
-   * neither covered by the cache nor in backoff. Used to pick a truthful status message (fetching
-   * vs. just computing).
-   */
-  suspend fun needsNetwork(data: PortfolioData, from: LocalDate, to: LocalDate): Boolean {
-    val cache = memoryCache ?: cacheRepository.load().also { memoryCache = it }
-    return instrumentsPresentIn(data, to).any { instrument ->
-      route(instrument) !in
-          setOf(HistorySource.CASH, HistorySource.MANUAL, HistorySource.UNKNOWN) &&
-          !isCovered(cache.quotes[instrument.id], from, to) &&
-          !inBackoff(instrument.id) &&
-          !isExhausted(cache, instrument.id)
-    }
-  }
+  private suspend fun fetchSeries(
+      source: HistorySource,
+      instrument: Instrument,
+      from: LocalDate,
+      to: LocalDate,
+  ): HistoricalSeries =
+      when (source) {
+        HistorySource.FUND -> fetchFundHistory(instrument, from, to)
+        HistorySource.TENCENT -> fetchTencentHistory(instrument, from, to)
+        HistorySource.EASTMONEY_KLINE ->
+            try {
+              fetchEastMoneyKline(instrument, from, to)
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Eastmoney unreachable or empty for this code: fall
+              // back to the tencent kline so the bond still gets
+              // whatever sparse data that source has.
+              fetchTencentHistory(instrument, from, to)
+            }
+        HistorySource.US_SINA -> fetchSinaUsHistory(instrument, from, to)
+        HistorySource.GOLD_SINA -> fetchSinaGoldHistory(from, to)
+        else -> error("unexpected history source: $source")
+      }
 
   private fun route(instrument: Instrument): HistorySource {
     if (instrument.kind == InstrumentKind.CASH) return HistorySource.CASH
@@ -442,44 +517,73 @@ class HistoricalPriceService(
         "$prefix${instrument.code}"
       }
 
+  /**
+   * Tencent's kline answers at most ~640 bars per request no matter the count parameter, but it
+   * honors the from/to window: a window with fewer bars returns all of them. The full history is
+   * therefore fetched in calendar segments of at most [TENCENT_SEGMENT_YEARS] years and merged. A
+   * segment that fails does not abort the others; whatever is fetched is stored, and the coverage
+   * recheck re-arms the retry window for the remainder.
+   */
   private suspend fun fetchTencentHistory(
       instrument: Instrument,
       from: LocalDate,
       to: LocalDate,
   ): HistoricalSeries {
     val key = tencentKlineKey(instrument)
-    val urls =
-        listOf(
-            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get" +
-                "?param=$key,day,$from,$to,1000,qfq",
-            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get" + "?param=$key,day,,,1000,qfq",
-        )
+    val prices = linkedMapOf<LocalDate, BigDecimal>()
     var last: Throwable? = null
-    urls.forEach { url ->
+    var segmentFrom = from
+    while (!segmentFrom.isAfter(to)) {
+      val segmentTo = minOf(segmentFrom.plusYears(TENCENT_SEGMENT_YEARS).minusDays(1), to)
+      val url =
+          "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get" +
+              "?param=$key,day,$segmentFrom,$segmentTo,1000,qfq"
       try {
-        val root = parseObject(getWithRetry(url))
-        val data = root.obj("data")?.obj(key) ?: error("$key missing")
-        val rows =
-            (data["qfqday"] as? JsonArray)
-                ?: (data["day"] as? JsonArray)
-                ?: error("kline array missing")
-        val prices = linkedMapOf<LocalDate, BigDecimal>()
-        rows.forEach { row ->
-          val arr = row as? JsonArray ?: return@forEach
-          val dateText = arr.getOrNull(0)?.stringValue() ?: return@forEach
-          val close = arr.getOrNull(2)?.stringValue()?.toBigDecimalOrNull() ?: return@forEach
-          val date = runCatching { LocalDate.parse(dateText) }.getOrNull() ?: return@forEach
-          if (!date.isBefore(from) && !date.isAfter(to)) prices[date] = close
-        }
-        if (prices.isNotEmpty()) {
-          return HistoricalSeries(prices, "tencent kline ($key)")
-        }
-        last = IllegalStateException("no kline data in range")
+        prices += fetchTencentRows(key, url, segmentFrom, segmentTo)
+      } catch (t: CancellationException) {
+        throw t
+      } catch (t: Throwable) {
+        last = t
+      }
+      segmentFrom = segmentTo.plusDays(1)
+    }
+    if (prices.isEmpty()) {
+      // Last resort: the no-range URL returns the most recent bars regardless
+      // of the window parameters, for sources that reject dated ranges.
+      val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get" + "?param=$key,day,,,1000,qfq"
+      try {
+        prices += fetchTencentRows(key, url, from, to)
+      } catch (t: CancellationException) {
+        throw t
       } catch (t: Throwable) {
         last = t
       }
     }
-    throw last ?: IllegalStateException("no kline data")
+    if (prices.isEmpty()) throw last ?: IllegalStateException("no kline data in range")
+    return HistoricalSeries(prices, "tencent kline ($key)")
+  }
+
+  private suspend fun fetchTencentRows(
+      key: String,
+      url: String,
+      from: LocalDate,
+      to: LocalDate,
+  ): Map<LocalDate, BigDecimal> {
+    val root = parseObject(getWithRetry(url))
+    val data = root.obj("data")?.obj(key) ?: error("$key missing")
+    val rows =
+        (data["qfqday"] as? JsonArray)
+            ?: (data["day"] as? JsonArray)
+            ?: error("kline array missing")
+    val prices = linkedMapOf<LocalDate, BigDecimal>()
+    rows.forEach { row ->
+      val arr = row as? JsonArray ?: return@forEach
+      val dateText = arr.getOrNull(0)?.stringValue() ?: return@forEach
+      val close = arr.getOrNull(2)?.stringValue()?.toBigDecimalOrNull() ?: return@forEach
+      val date = runCatching { LocalDate.parse(dateText) }.getOrNull() ?: return@forEach
+      if (!date.isBefore(from) && !date.isAfter(to)) prices[date] = close
+    }
+    return prices
   }
 
   private suspend fun fetchSinaUsHistory(
@@ -559,4 +663,9 @@ class HistoricalPriceService(
   }
 
   private data class HistoricalSeries(val prices: Map<LocalDate, BigDecimal>, val source: String)
+
+  private companion object {
+    /** Calendar years per Tencent kline request; ~490 trading days, below the ~640-bar cap. */
+    const val TENCENT_SEGMENT_YEARS = 2L
+  }
 }

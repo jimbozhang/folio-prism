@@ -825,7 +825,7 @@ private fun LazyListScope.assetsContent(
           )
 
       historyState is HistoryUiState.Error -> ErrorBlock(historyState.message, onRetry)
-      else -> LoadingBlock((historyState as? HistoryUiState.Loading)?.message)
+      else -> LoadingBlock()
     }
   }
   item {
@@ -1026,7 +1026,7 @@ private fun LazyListScope.categoryPnlContent(
     }
 
     historyState is HistoryUiState.Error -> item { ErrorBlock(historyState.message, onRetry) }
-    historyState is HistoryUiState.Loading -> item { LoadingBlock(historyState.message) }
+    historyState is HistoryUiState.Loading -> item { LoadingBlock() }
     else -> item { LoadingBlock() }
   }
 }
@@ -3164,7 +3164,7 @@ private fun SummaryLine(
 }
 
 @Composable
-private fun LoadingBlock(message: String? = null) {
+private fun LoadingBlock() {
   WhiteBlock {
     Row(
         modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -3176,10 +3176,6 @@ private fun LoadingBlock(message: String? = null) {
           strokeWidth = 2.dp,
           color = FolioGold,
       )
-      if (message != null) {
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = FolioMuted)
-      }
     }
   }
 }

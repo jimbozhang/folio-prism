@@ -1,7 +1,7 @@
 package com.jimbozhang.folioprism.domain.calc
 
-import com.jimbozhang.folioprism.domain.history.CachedSeries
-import com.jimbozhang.folioprism.domain.history.PriceCacheData
+import com.jimbozhang.folioprism.domain.history.PriceHistoryData
+import com.jimbozhang.folioprism.domain.history.PriceSeries
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -10,28 +10,28 @@ import java.time.temporal.ChronoUnit
 data class PricePoint(val date: LocalDate, val price: BigDecimal)
 
 class HistoricalPriceProvider(
-    private val cache: PriceCacheData,
+    private val history: PriceHistoryData,
     private val currentFxRates: Map<String, BigDecimal> = emptyMap(),
     private val eventPrices: Map<String, List<PricePoint>> = emptyMap(),
-    /** Live prices (native currency) that override the cache at [currentAsOf]. */
+    /** Live prices (native currency) that override the history at [currentAsOf]. */
     private val currentPrices: Map<String, BigDecimal> = emptyMap(),
     /** The single date for which [currentPrices] apply, or null. */
     private val currentAsOf: LocalDate? = null,
 ) : PriceProvider {
 
-  /** True when at least one date had no online/cache price and used interpolation. */
+  /** True when at least one date had no stored price and used interpolation. */
   var usedInterpolation: Boolean = false
     private set
 
   override fun price(instrumentId: String, date: LocalDate): BigDecimal? {
     // On the "now" date, prefer the live quote so the curve end matches
-    // the home screen; the cache holds the last daily close.
+    // the home screen; the history holds the last daily close.
     if (date == currentAsOf) {
       currentPrices[instrumentId]?.let {
         return it
       }
     }
-    lookup(cache.quotes[instrumentId], date)?.let {
+    lookup(history.quotes[instrumentId], date)?.let {
       return it
     }
     return interpolate(eventPrices[instrumentId], date)?.also { usedInterpolation = true }
@@ -45,7 +45,7 @@ class HistoricalPriceProvider(
         else -> currentFxRates[currency.uppercase()]
       }
 
-  private fun lookup(series: CachedSeries?, date: LocalDate): BigDecimal? {
+  private fun lookup(series: PriceSeries?, date: LocalDate): BigDecimal? {
     if (series == null) return null
     series.manual[date.toString()]?.let {
       return it.toBigDecimalOrNull()

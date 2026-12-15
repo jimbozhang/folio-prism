@@ -60,12 +60,16 @@ class WebDataService : Service() {
     // Quotes come from the app's own snapshot; the web side never fetches
     // anything over the network.
     val quotes = WebQuoteStore()
-    val repository = (application as FolioPrismApplication).portfolioRepository
+    val app = application as FolioPrismApplication
     val api =
         WebPortfolioApi(
-            repository = repository,
+            repository = app.portfolioRepository,
             dataFile = StoragePaths.dataFile(),
             quotes = quotes,
+            priceHistoryRepository = app.priceHistoryRepository,
+            // A web upload replaces the file on disk; drop the app's
+            // in-memory copy so the next chart read sees the new history.
+            onPriceHistoryReplaced = { app.historicalPriceService.invalidate() },
         )
     val webAssets = AndroidWebAssets(applicationContext.assets)
     for (port in BASE_PORT..BASE_PORT + PORT_SPAN) {

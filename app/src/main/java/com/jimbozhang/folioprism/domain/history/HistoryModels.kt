@@ -5,19 +5,26 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
+/**
+ * The maintained price history of one instrument. [auto] holds daily closes fetched from the
+ * source, [manual] holds user-entered closes. The series is maintained across app starts: it covers
+ * every holding window of the instrument from opening to closing (or up to today while still held),
+ * so charts read from it instead of triggering fetches.
+ */
 @Serializable
-data class CachedSeries(
+data class PriceSeries(
     val auto: Map<String, String> = emptyMap(),
     val manual: Map<String, String> = emptyMap(),
     val lastAutoFetchAt: String? = null,
     val source: String? = null,
     /**
-     * Epoch millis until which this series must not be re-fetched: either a successful fetch proved
-     * the source has no data near the requested range end (e.g. a delisted or retired instrument),
-     * or consecutive fetch failures armed an escalating retry window — so the source is not chased
-     * on every app start. Null: no exhaustion record.
+     * Epoch millis until which this series must not be re-fetched, armed by consecutive fetch
+     * failures or by fetches that succeeded but could not cover the instrument's holding windows
+     * (e.g. a delisted instrument). The window doubles with each consecutive failure, capped, so a
+     * failing or incomplete source is probed at most once every few weeks instead of on every app
+     * start. Null: no retry record.
      */
-    val exhaustedUntilMs: String? = null,
+    val retryUntilMs: String? = null,
     /**
      * Epoch millis of the last failed fetch, persisted so the failure is not forgotten on restart
      * (the in-memory backoff alone is wiped on every start). Null: no recorded failure.
@@ -25,11 +32,12 @@ data class CachedSeries(
     val lastFailedAtMs: String? = null,
 )
 
+/** The whole maintained price history file, keyed by instrument id. */
 @Serializable
-data class PriceCacheData(
+data class PriceHistoryData(
     val schemaVersion: Int = 1,
     val updatedAt: String = "",
-    val quotes: Map<String, CachedSeries> = emptyMap(),
+    val quotes: Map<String, PriceSeries> = emptyMap(),
 )
 
 data class DailyPortfolioValue(
