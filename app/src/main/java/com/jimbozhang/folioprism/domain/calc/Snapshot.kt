@@ -123,6 +123,8 @@ object SnapshotCalculator {
     val strategyValue = total.subtract(satelliteValue)
     val portfolioValue = strategyValue.subtract(dividendValue)
 
+    val cashTargetPct = derivedCashTargetPct(data.settings.categories)
+
     val categories =
         data.settings.categories
             .sortedBy { it.order }
@@ -135,6 +137,7 @@ object SnapshotCalculator {
                   totalValue = total,
                   portfolioValue = portfolioValue,
                   incomplete = incompleteCategories.contains(category.id),
+                  cashTargetPct = cashTargetPct,
               )
             }
 
@@ -157,6 +160,26 @@ object SnapshotCalculator {
     )
   }
 
+  /**
+   * The cash target is the residual of the non-dividend base: 100% minus the stored targets of the
+   * other non-dividend, non-satellite categories. Cash has no min/max and no user-adjustable target
+   * of its own.
+   */
+  fun derivedCashTargetPct(categories: List<Category>): BigDecimal {
+    var sum = BigDecimal.ZERO
+    categories.forEach { category ->
+      if (category.id == CategoryIds.CASH) return@forEach
+      if (category.specialRule == "dividend" || category.specialRule == SATELLITE_RULE) {
+        return@forEach
+      }
+      sum = sum.add(category.targetPct)
+    }
+    return ONE_HUNDRED.subtract(sum)
+  }
+
+  fun derivedCashTargetShare(categories: List<Category>): BigDecimal =
+      fraction(derivedCashTargetPct(categories))
+
   private fun buildCategorySnapshot(
       data: PortfolioData,
       category: Category,
@@ -165,6 +188,7 @@ object SnapshotCalculator {
       totalValue: BigDecimal,
       portfolioValue: BigDecimal,
       incomplete: Boolean,
+      cashTargetPct: BigDecimal,
   ): CategorySnapshot {
     if (category.specialRule == SATELLITE_RULE) {
       return CategorySnapshot(
@@ -187,16 +211,19 @@ object SnapshotCalculator {
 
     // The dividend is measured against total assets, satellite included;
     // the other categories split the non-dividend base, which excludes it.
+    // Cash is the residual of that base: its target is derived from the other
+    // categories and it carries no min/max.
     val isDividend = category.specialRule == "dividend"
+    val isCash = category.id == CategoryIds.CASH
     val base = if (isDividend) totalValue else portfolioValue
     val share = ratio(valueCny, base)
-    val targetShare = fraction(category.targetPct)
+    val targetShare = if (isCash) fraction(cashTargetPct) else fraction(category.targetPct)
     val minShare = fraction(category.minPct)
     val maxShare = fraction(category.maxPct)
 
     val targetValue = dynAmount(targetShare, base, valueCny)
-    val minValue = dynAmount(minShare, base, valueCny)
-    val maxValue = dynAmount(maxShare, base, valueCny)
+    val minValue = if (isCash) null else dynAmount(minShare, base, valueCny)
+    val maxValue = if (isCash) null else dynAmount(maxShare, base, valueCny)
 
     val goldPriceThresholds =
         if (category.id == CategoryIds.GOLD) {
@@ -220,7 +247,7 @@ object SnapshotCalculator {
         targetValueCny = targetValue,
         minValueCny = minValue,
         maxValueCny = maxValue,
-        inRange = share >= minShare && share <= maxShare,
+        inRange = if (isCash) true else share >= minShare && share <= maxShare,
         gapToTargetCny = targetValue?.let { valueCny.subtract(it) },
         gapToMinCny = minValue?.let { valueCny.subtract(it) },
         gapToMaxCny = maxValue?.let { valueCny.subtract(it) },
@@ -229,8 +256,8 @@ object SnapshotCalculator {
         goldMaxPriceCnyPerGram = goldPriceThresholds?.second,
         visualShare = ratio(valueCny, totalValue),
         visualTarget = ratio(targetShare.multiply(base), totalValue),
-        visualMin = ratio(minShare.multiply(base), totalValue),
-        visualMax = ratio(maxShare.multiply(base), totalValue),
+        visualMin = if (isCash) BigDecimal.ZERO else ratio(minShare.multiply(base), totalValue),
+        visualMax = if (isCash) BigDecimal.ZERO else ratio(maxShare.multiply(base), totalValue),
     )
   }
 

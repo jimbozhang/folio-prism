@@ -1,13 +1,16 @@
-/* 模拟计算：以当前各类资产金额为初始值，拖动分类卡范围条上的圆圈或直接
- * 输入金额，实时重算各类别的最低/目标/最高金额与占比。只在本页计算，
- * 不写回任何数据。 */
+/* Simulation: shares the overview page and its category cards; only the
+ * amounts become inputs and the range bars draggable, recomputing each
+ * category's min/target/max amounts and shares live. Everything is computed in
+ * this page only and never written back. */
 const SimulateView = (() => {
-  const amountFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
   const MAX_AMOUNT = 1e12;
 
   let sim = null;
   let refs = null;
+  let summaryHost = null;
   let allocHost = null;
+  // The overview snapshot the simulation started from, for the delta readouts.
+  let overviewSnapshot = null;
   // Active marker drag: the frozen track window plus the residual
   // (base - value) that inverts a share back into an amount.
   let drag = null;
@@ -49,36 +52,70 @@ const SimulateView = (() => {
     return sim.categories.find(function (category) { return category.isCash === true; }) || null;
   }
 
-  function render(root, state) {
+  /**
+   * Fills the shared overview page with the simulation controls. The summary,
+   * allocation card and category cards are the same widgets as the view mode;
+   * each card only gains an amount input, a reset button and the delta line,
+   * and its range bar becomes scrubbable.
+   */
+  function renderBody(page, state, modeBar) {
     sim = ensureState(state);
+    overviewSnapshot = state.overview;
     refs = {};
     drag = null;
 
-    const page = el('div', 'page');
-    if (state.overview.hasMissingPrices) {
-      page.appendChild(el('div', 'banner warn',
-        '部分持仓缺少价格，初始金额可能不完整；请在手机端刷新行情后重新加载页面。'));
+    // The simulation controls share the mode row with the exit button.
+    if (modeBar) {
+      modeBar.insertBefore(toolbar(), modeBar.firstChild);
+    } else {
+      page.appendChild(toolbar());
     }
+    OverviewView.banners(page, state.overview);
 
+    // The summary and allocation cards stay pinned below the topbar while
+    // the category cards scroll underneath, so the edited totals remain
+    // visible during the whole simulation.
+    const pinned = el('div', 'sim-pinned');
+    summaryHost = el('div');
+    pinned.appendChild(summaryHost);
     allocHost = el('div');
-    page.appendChild(allocHost);
-    page.appendChild(toolbar());
+    pinned.appendChild(allocHost);
+    // Reset-all sits right under the allocation card it resets.
+    const resetAll = el('button', 'btn ghost sim-reset-all', '全部重置');
+    resetAll.type = 'button';
+    resetAll.title = '所有类别恢复为当前金额';
+    resetAll.addEventListener('click', resetAllValues);
+    refs.allReset = resetAll;
+    pinned.appendChild(resetAll);
+    page.appendChild(pinned);
 
-    const grid = el('div', 'sim-grid');
+    const model = SimModel.build(sim.categories, sim.values);
+    const rows = {};
+    model.categories.forEach(function (row) { rows[row.id] = row; });
+    const total = numOr(model.totalValueCny, 0);
+
+    const grid = el('div', 'cat-grid');
     sim.categories.forEach(function (category) {
-      grid.appendChild(card(category));
+      const cardRefs = {};
+      refs[category.id] = cardRefs;
+      grid.appendChild(categoryCard(rows[category.id], {
+        total: total,
+        positions: positionsOf(state.overview, category.id),
+        refs: cardRefs,
+        editable: {
+          value: function () { return sim.values[category.id]; },
+          onInput: function (value) { setValue(category.id, value); },
+          onReset: function () { setValue(category.id, category.initial); },
+        },
+      }));
     });
     page.appendChild(grid);
-    root.appendChild(page);
 
     refresh();
   }
 
   function toolbar() {
     const bar = el('div', 'sim-toolbar');
-    const hint = el('div', 'hint');
-    bar.appendChild(hint);
-    refs.hint = hint;
 
     const rebalance = el('button', 'btn ghost sim-rebalance-toggle', '调仓模式');
     rebalance.type = 'button';
@@ -88,12 +125,6 @@ const SimulateView = (() => {
     bar.appendChild(rebalance);
     refs.rebalanceToggle = rebalance;
 
-    const resetAll = el('button', 'btn ghost sim-reset-all', '全部重置');
-    resetAll.type = 'button';
-    resetAll.title = '所有类别恢复为当前金额';
-    resetAll.addEventListener('click', resetAllValues);
-    bar.appendChild(resetAll);
-    refs.allReset = resetAll;
     return bar;
   }
 
@@ -109,81 +140,12 @@ const SimulateView = (() => {
     refresh();
   }
 
-  function card(category) {
-    const satellite = category.specialRule === 'satellite';
-    const cardEl = el('div', 'cat-card sim-card');
-
-    const head = el('div', 'cat-head');
-    const line = el('div', 'cat-title-line');
-    line.appendChild(colorDot(category.color));
-    line.appendChild(el('span', 'cat-name', category.name));
-    if (satellite) line.appendChild(el('span', 'sim-tag', '不计入再平衡'));
-    const share = el('span', 'cat-share');
-    line.appendChild(share);
-    head.appendChild(line);
-    cardEl.appendChild(head);
-
-    const body = el('div', 'cat-body');
-    const control = el('div', 'sim-control');
-    const amountBox = el('label', 'sim-amount-wrap');
-    amountBox.appendChild(el('span', 'currency', '¥'));
-    const input = el('input', 'sim-amount');
-    input.type = 'text';
-    input.inputMode = 'decimal';
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-    input.setAttribute('aria-label', category.name + '金额');
-    amountBox.appendChild(input);
-    control.appendChild(amountBox);
-
-    const reset = el('button', 'btn ghost sim-reset', '重置');
-    reset.type = 'button';
-    reset.title = '恢复为当前金额';
-    reset.addEventListener('click', function () {
-      setValue(category.id, category.initial);
-    });
-    control.appendChild(reset);
-    body.appendChild(control);
-
-    // Scenario P&L against the current (initial) amount; hidden until changed.
-    const delta = el('div', 'sim-delta hidden');
-    body.appendChild(delta);
-
-    const result = el('div', 'sim-result');
-    body.appendChild(result);
-    cardEl.appendChild(body);
-
-    refs[category.id] = {
-      share: share,
-      input: input,
-      reset: reset,
-      delta: delta,
-      result: result,
-    };
-    bind(category, input);
-    return cardEl;
-  }
-
-  function bind(category, input) {
-    input.addEventListener('focus', function () {
-      input.value = plainAmount(sim.values[category.id]);
-    });
-    input.addEventListener('input', function () {
-      const parsed = parseAmount(input.value);
-      if (parsed === null) return;
-      setValue(category.id, parsed);
-    });
-    input.addEventListener('blur', function () {
-      input.value = displayAmount(sim.values[category.id]);
-    });
-    input.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') input.blur();
-    });
-  }
-
   function setValue(id, value) {
     if (!sim || !Number.isFinite(value)) return;
-    if (sim.rebalance && cashCategory() && !isCashCategory(id)) {
+    const category = sim.categories.filter(function (c) { return c.id === id; })[0];
+    // Satellites never take part in rebalancing: their edits change the total.
+    const rebalances = !!category && category.specialRule !== 'satellite';
+    if (sim.rebalance && rebalances && cashCategory() && !isCashCategory(id)) {
       applyRebalancedChange(id, value);
       return;
     }
@@ -231,12 +193,12 @@ const SimulateView = (() => {
     const rows = {};
     model.categories.forEach(function (row) { rows[row.id] = row; });
 
+    renderSummary(model);
     renderAllocation(model);
     sim.categories.forEach(function (category) {
       const ref = refs[category.id];
       if (!ref) return;
-      renderResult(ref, rows[category.id]);
-      syncControls(category, ref);
+      renderCard(ref, rows[category.id], category);
     });
     if (refs.allReset) {
       refs.allReset.disabled = sim.categories.every(function (category) {
@@ -248,12 +210,6 @@ const SimulateView = (() => {
 
   function syncToolbar() {
     if (!sim || !refs) return;
-    if (refs.hint) {
-      refs.hint.textContent = sim.rebalance
-        ? '调仓模式：调整其他类别时现金自动反向增减，总金额保持不变；直接调整现金则总额随之变化。'
-        : '以当前金额为初始值。拖动分类卡范围条上的圆圈微调金额，大额调整可直接输入；' +
-          '模拟只在本页计算，不会保存。';
-    }
     if (refs.rebalanceToggle) {
       const on = !!sim.rebalance;
       refs.rebalanceToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -261,31 +217,59 @@ const SimulateView = (() => {
     }
   }
 
-  /** Same card as the overview allocation bars, retitled and without navigation. */
+  /** Live summary card, rebuilt from the simulated totals and their deltas. */
+  function renderSummary(model) {
+    const total = numOr(model.totalValueCny, 0);
+    const initial = overviewSnapshot || {};
+    clearNode(summaryHost);
+    summaryHost.appendChild(summaryCardFrom({
+      total: model.totalValueCny,
+      dividend: model.dividendValueCny,
+      dividendShare: total > 0 ? model.dividendValueCny / total : null,
+      portfolio: model.portfolioValueCny,
+      portfolioShare: total > 0 ? model.portfolioValueCny / total : null,
+      satellite: model.satelliteValueCny,
+      satelliteShare: total > 0 ? model.satelliteValueCny / total : null,
+      initial: {
+        total: initial.totalValueCny,
+        dividend: initial.dividendValueCny,
+        portfolio: initial.portfolioValueCny,
+        satellite: initial.satelliteValueCny,
+      },
+    }));
+  }
+
+  /** Same allocation card as the view mode, fed with the simulated values. */
   function renderAllocation(model) {
     clearNode(allocHost);
     allocHost.appendChild(allocationCard(model.categories, {
       title: '模拟配置',
+      onRowClick: function (categoryId) { OverviewView.focusCategory(categoryId); },
+      deltaFor: function (category) {
+        const base = sim.categories.filter(function (c) { return c.id === category.id; })[0];
+        return scenarioDeltaOf(category.valueCny, base ? base.initial : null);
+      },
     }));
   }
 
-  function renderResult(ref, row) {
+  function renderCard(ref, row, category) {
     ref.share.textContent = Fmt.percent(row.share);
     ref.share.className = 'cat-share' +
       (row.isSatellite ? '' : ' ' + (row.inRange ? 'in' : 'out'));
-    clearNode(ref.result);
 
-    if (row.isSatellite) {
-      ref.result.appendChild(el('div', 'cat-meta',
-        '占总资产 ' + Fmt.percent(row.share) + ' · 不计入再平衡'));
-      return;
+    const value = sim.values[category.id];
+    if (document.activeElement !== ref.input) {
+      ref.input.value = displayAmount(value);
     }
+    ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
+    renderDelta(ref, value, category.initial);
 
     // The range bar doubles as the slider: dragging its marker moves the
     // amount live. The window is frozen for the drag so the marker tracks
-    // the pointer exactly.
-    ref.result.appendChild(categoryRangeViz(row, {
-      hideAxis: true,
+    // the pointer exactly. Satellites get a plain bar with no target line.
+    clearNode(ref.vizHost);
+    ref.vizHost.appendChild(categoryRangeViz(row, {
+      hideAxis: row.isSatellite === true,
       window: drag && drag.id === row.id ? drag.window : undefined,
       onScrub: function (share, windowAtStart) {
         if (windowAtStart) startDrag(row, windowAtStart);
@@ -293,32 +277,22 @@ const SimulateView = (() => {
       },
       onScrubEnd: endDrag,
     }));
-
-    const table = el('div', 'sim-thresholds');
-    table.appendChild(thresholdRow('最低',
-      Fmt.pctPoints(row.minPct, 1), row.minValueCny, row.gapToMinCny, true));
-    table.appendChild(thresholdRow('目标',
-      Fmt.pctPoints(row.targetPct, 1), row.targetValueCny, row.gapToTargetCny, null));
-    table.appendChild(thresholdRow('最高',
-      Fmt.pctPoints(row.maxPct, 1), row.maxValueCny, row.gapToMaxCny, false));
-    ref.result.appendChild(table);
   }
 
-  /** One min/target/max row: percent, dynamic amount and distance to it. */
-  function thresholdRow(name, percent, amount, diff, goodWhenPositive) {
-    const row = el('div', 'sim-threshold');
-    row.appendChild(el('span', 'label', name));
-    row.appendChild(el('span', 'pct', percent));
-    row.appendChild(el('span', 'amt', moneyText(amount)));
-    row.appendChild(el('span', 'diff ' + diffClass(diff, goodWhenPositive), exactDiffText(diff)));
-    return row;
-  }
-
-  function exactDiffText(diff) {
-    const value = Fmt.num(diff);
-    if (value === null) return '--';
-    if (value === 0) return '持平';
-    return signedCny(value);
+  /**
+   * Scenario P&L against the current real amount: the difference and its
+   * percentage, colored green for a gain and red for a loss, like the app.
+   * The percentage is skipped when there is no current amount to divide by.
+   */
+  function renderDelta(ref, value, initial) {
+    const delta = scenarioDeltaOf(value, initial);
+    if (!delta) {
+      ref.delta.textContent = '';
+      ref.delta.className = 'sim-delta hidden';
+      return;
+    }
+    ref.delta.textContent = '较当前 ' + delta.text;
+    ref.delta.className = 'sim-delta ' + delta.cls;
   }
 
   /** Freezes the track window, the share denominator and the cash anchor for one drag. */
@@ -332,7 +306,7 @@ const SimulateView = (() => {
       base: numOr(row.base, 0),
       startValue: value,
       startCash: cash ? numOr(sim.values[cash.id], 0) : 0,
-      rebalance: !!sim.rebalance && !isCashCategory(row.id),
+      rebalance: !!sim.rebalance && !isCashCategory(row.id) && !row.isSatellite,
     };
   }
 
@@ -368,61 +342,5 @@ const SimulateView = (() => {
     refresh();
   }
 
-  function syncControls(category, ref) {
-    const value = sim.values[category.id];
-    if (document.activeElement !== ref.input) {
-      ref.input.value = displayAmount(value);
-    }
-    ref.reset.disabled = Math.abs(value - category.initial) < 0.005;
-    syncDelta(category, ref, value);
-  }
-
-  /**
-   * Scenario P&L against the current real amount: the difference and its
-   * percentage, colored green for a gain and red for a loss, like the app.
-   * The percentage is skipped when there is no current amount to divide by.
-   */
-  function syncDelta(category, ref, value) {
-    const diff = value - category.initial;
-    if (Math.abs(diff) < 0.005) {
-      ref.delta.textContent = '';
-      ref.delta.className = 'sim-delta hidden';
-      return;
-    }
-    const sign = diff > 0 ? '+' : '-';
-    const amount = sign + '¥' + amountFmt.format(Math.abs(diff));
-    const percent = category.initial > 0
-      ? '（' + sign + Fmt.percent(Math.abs(diff) / category.initial, 1) + '）'
-      : '';
-    ref.delta.textContent = '较当前 ' + amount + percent;
-    ref.delta.className = 'sim-delta ' + (diff > 0 ? 'gain' : 'loss');
-  }
-
-  function signedCny(value) {
-    const sign = value > 0 ? '+' : value < 0 ? '-' : '';
-    return sign + moneyText(Math.abs(value));
-  }
-
-  /** Simulated amounts are JS numbers; format them without float residue. */
-  function moneyText(value) {
-    const n = Fmt.num(value);
-    return n === null ? '--' : '¥' + amountFmt.format(n);
-  }
-
-  function displayAmount(value) {
-    return amountFmt.format(value);
-  }
-
-  function plainAmount(value) {
-    return String(Math.round(value * 100) / 100);
-  }
-
-  function parseAmount(text) {
-    const cleaned = String(text).replace(/[¥,\s]/g, '');
-    if (cleaned === '' || !/^\d+(\.\d*)?$/.test(cleaned)) return null;
-    const value = Number(cleaned);
-    return Number.isFinite(value) ? value : null;
-  }
-
-  return { render: render };
+  return { renderBody: renderBody };
 })();

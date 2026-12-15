@@ -99,7 +99,24 @@ data class QuoteSettings(
     val maxConcurrency: Int = 6,
 )
 
-@Serializable data class ChartSettings(val defaultRange: String = "YTD")
+/**
+ * Chart defaults. [defaultFrom] is a "yyyy-MM-dd" string; null means the built-in defaults
+ * (year-to-date, or month-to-date for category P&L).
+ */
+@Serializable
+data class ChartSettings(
+    val defaultFrom: String? = null,
+    /**
+     * Legacy key from earlier data files (always "YTD"); deserialized for compatibility but never
+     * read. Stays off the wire once dropped: encoding skips defaults.
+     */
+    @SerialName("defaultRange") val legacyDefaultRange: String = "YTD",
+    /**
+     * When true (default), rebalance stats collapse cash pass-through legs into a single A -> B
+     * record; when false each leg counts as its own rebalance.
+     */
+    val mergeCashRelays: Boolean = true,
+)
 
 @Serializable
 data class Settings(
@@ -161,6 +178,11 @@ data class Instrument(
     val quote: QuoteConfig = QuoteConfig(),
     val precision: Precision = Precision(),
     val currencyExposure: String = "auto",
+    /**
+     * The instrument's own institution (fund company, issuer, …) as free text. Used only by the
+     * instrument-institution distribution card; blank means unset.
+     */
+    val institutionName: String = "",
     val notes: String = "",
 )
 

@@ -24,5 +24,17 @@ data class RangeBarWindow(val min: Float, val max: Float) {
       val barMax = maxOf(maxShare, share) + pad
       return RangeBarWindow(barMin, barMax)
     }
+
+    /**
+     * Builds a window that wraps just two points — the target and the current share — used by the
+     * cash bar, which has no rule band. Padded by 15% of the span (at least 0.5 percentage points),
+     * floored at zero.
+     */
+    fun fit(share: Float, targetShare: Float): RangeBarWindow {
+      val lo = minOf(targetShare, share)
+      val hi = maxOf(targetShare, share)
+      val pad = maxOf((hi - lo) * 0.15f, 0.005f)
+      return RangeBarWindow(maxOf(0f, lo - pad), hi + pad)
+    }
   }
 }

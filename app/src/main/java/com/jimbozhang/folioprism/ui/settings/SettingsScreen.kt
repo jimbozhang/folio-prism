@@ -1,6 +1,7 @@
 package com.jimbozhang.folioprism.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,12 +17,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Diamond
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -39,10 +41,14 @@ import com.jimbozhang.folioprism.data.web.WebDataUiState
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.platform.storage.StoragePaths
+import com.jimbozhang.folioprism.ui.components.FolioSwitch
+import com.jimbozhang.folioprism.ui.components.SingleDatePickerDialog
 import com.jimbozhang.folioprism.ui.theme.FolioBlue
 import com.jimbozhang.folioprism.ui.theme.FolioDivider
 import com.jimbozhang.folioprism.ui.theme.FolioGold
 import com.jimbozhang.folioprism.ui.theme.FolioGreen
+import com.jimbozhang.folioprism.ui.theme.FolioMuted
+import java.time.LocalDate
 
 private enum class SettingsPage {
   MAIN,
@@ -129,6 +135,35 @@ fun SettingsScreen(
       }
     }
 
+    item {
+      val defaultFrom =
+          data.settings.charts.defaultFrom?.let { s ->
+            runCatching { LocalDate.parse(s) }.getOrNull()
+          }
+      ChartsSettingsCard(
+          defaultFrom = defaultFrom,
+          mergeRelays = data.settings.charts.mergeCashRelays,
+          onSetDefaultFrom = { date ->
+            onUpdateData {
+              it.copy(
+                  settings =
+                      it.settings.copy(
+                          charts = it.settings.charts.copy(defaultFrom = date?.toString())
+                      )
+              )
+            }
+          },
+          onSetMergeRelays = { enabled ->
+            onUpdateData {
+              it.copy(
+                  settings =
+                      it.settings.copy(charts = it.settings.charts.copy(mergeCashRelays = enabled))
+              )
+            }
+          },
+      )
+    }
+
     item { WebDataCard() }
 
     item {
@@ -183,6 +218,78 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
   }
 }
 
+/**
+ * Chart display preferences: the default start date (clearable back to the built-in defaults) and
+ * the toggle for collapsing cash pass-through legs in rebalance stats.
+ */
+@Composable
+private fun ChartsSettingsCard(
+    defaultFrom: LocalDate?,
+    onSetDefaultFrom: (LocalDate?) -> Unit,
+    mergeRelays: Boolean,
+    onSetMergeRelays: (Boolean) -> Unit,
+) {
+  var showPicker by remember { mutableStateOf(false) }
+  val today = LocalDate.now()
+  SettingsCard("图表") {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .clickable(onClick = { showPicker = true })
+                .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "默认起始日期", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text =
+                defaultFrom?.let { "${it.year} 年 ${it.monthValue} 月 ${it.dayOfMonth} 日" }
+                    ?: "未设置（资产走势自本年，类别盈亏自本月）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Icon(
+          imageVector = Icons.Outlined.ExpandMore,
+          contentDescription = null,
+          tint = FolioMuted,
+      )
+    }
+    if (defaultFrom != null) {
+      Text(
+          text = "恢复默认",
+          style = MaterialTheme.typography.bodySmall,
+          color = FolioGold,
+          modifier =
+              Modifier.clickable(onClick = { onSetDefaultFrom(null) }).padding(vertical = 6.dp),
+      )
+    }
+    HorizontalDivider(color = FolioDivider)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "调仓智能合并", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = "先卖出再经现金买入其他标的、金额相近时记为一笔调仓",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      FolioSwitch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
+    }
+  }
+  if (showPicker) {
+    SingleDatePickerDialog(
+        initial = defaultFrom ?: today,
+        maxDate = today,
+        onDismiss = { showPicker = false },
+        onSelected = { onSetDefaultFrom(it) },
+    )
+  }
+}
+
 @Composable
 private fun WebDataCard() {
   val context = LocalContext.current
@@ -198,7 +305,7 @@ private fun WebDataCard() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Switch(
+      FolioSwitch(
           checked = active,
           onCheckedChange = { on ->
             if (on) WebDataService.start(context) else WebDataService.stop(context)

@@ -99,19 +99,29 @@ import com.jimbozhang.folioprism.domain.history.CategoryPnl
 import com.jimbozhang.folioprism.domain.history.DailyFlow
 import com.jimbozhang.folioprism.domain.history.DailyPortfolioValue
 import com.jimbozhang.folioprism.domain.history.DateRange
+import com.jimbozhang.folioprism.domain.history.HistoryResult
 import com.jimbozhang.folioprism.domain.history.InstrumentPnl
+import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.Category
 import com.jimbozhang.folioprism.domain.model.CategoryIds
+import com.jimbozhang.folioprism.domain.model.Event
+import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
+import com.jimbozhang.folioprism.domain.model.IncomeEvent
+import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
+import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PortfolioData
+import com.jimbozhang.folioprism.domain.model.PositionRef
+import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.toCnyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.HistoryUiState
 import com.jimbozhang.folioprism.ui.components.DateRangePickerDialog
+import com.jimbozhang.folioprism.ui.components.FolioModeChip
 import com.jimbozhang.folioprism.ui.components.HoldingRow
 import com.jimbozhang.folioprism.ui.components.RangeArrowButton
 import com.jimbozhang.folioprism.ui.components.formatCashCny
@@ -152,15 +162,31 @@ private enum class ChartType(
 }
 
 /**
- * The range a chart opens with: category P&L starts from the first day of the current month, all
- * other charts from the first day of the current year.
+ * The range a chart opens with: the user's default start date from the settings when set, otherwise
+ * category P&L starts from the first day of the current month and all other charts from the first
+ * day of the current year.
  */
-private fun ChartType.defaultRange(today: LocalDate): DateRange =
-    if (this == ChartType.CATEGORY_PNL) {
-      DateRange.monthToDate(today)
-    } else {
-      DateRange.yearToDate(today)
+private fun ChartType.defaultRange(today: LocalDate, defaultFrom: LocalDate?): DateRange =
+    when {
+      defaultFrom != null -> DateRange(defaultFrom, today)
+      this == ChartType.CATEGORY_PNL -> DateRange.monthToDate(today)
+      else -> DateRange.yearToDate(today)
     }
+
+/** Every position an event touches, across event kinds. */
+private fun Event.positions(): List<PositionRef> =
+    when (this) {
+      is TransferEvent -> listOfNotNull(from, to, feePosition)
+      is IncomeEvent -> listOfNotNull(destination, source)
+      is ExpenseEvent -> listOfNotNull(position)
+      is ExternalEvent -> listOf(position)
+      is OpeningEvent -> listOf(position)
+      is AdjustmentEvent -> listOf(position)
+    }
+
+/** Whether any position the event touches belongs to [categoryId]. */
+private fun Event.touchesCategory(categoryId: String, data: PortfolioData): Boolean =
+    positions().any { data.instrument(it.instrumentId)?.categoryId == categoryId }
 
 private data class MonthFlow(
     val month: YearMonth,
@@ -183,12 +209,22 @@ private data class InstitutionHolding(
     val unit: String,
     val valueCny: BigDecimal?,
     val isCash: Boolean,
+    /**
+     * Custody institution display name, shown when the group itself is not a custody institution.
+     */
+    val custody: String? = null,
 )
 
 private val dateRangeSaver =
     listSaver<DateRange, Long>(
         save = { listOf(it.from.toEpochDay(), it.to.toEpochDay()) },
         restore = { DateRange(LocalDate.ofEpochDay(it[0]), LocalDate.ofEpochDay(it[1])) },
+    )
+
+private val localDateSaver =
+    Saver<LocalDate?, String>(
+        save = { it?.toString() ?: "" },
+        restore = { if (it.isEmpty()) null else LocalDate.parse(it) },
     )
 
 /** Survives the merge of the old CATEGORY_ASSETS tab into ASSETS. */
@@ -217,17 +253,72 @@ fun ChartsScreen(
       }
   val today = LocalDate.now()
   val earliestEvent = remember(data.events) { data.events.minOfOrNull { it.localDate() } }
+  val earliestOpening =
+      remember(data.events) {
+        data.events.filterIsInstance<OpeningEvent>().minOfOrNull { it.localDate() }
+      }
 
   var chart by rememberSaveable(stateSaver = chartTypeSaver) { mutableStateOf(ChartType.ASSETS) }
-  var range by
-      rememberSaveable(stateSaver = dateRangeSaver) { mutableStateOf(chart.defaultRange(today)) }
+  // The user's default start date from the settings; a missing or malformed value keeps the
+  // built-in defaults.
+  val defaultFrom =
+      remember(data.settings.charts) {
+        data.settings.charts.defaultFrom?.let { s ->
+          runCatching { LocalDate.parse(s) }.getOrNull()
+        }
+      }
+  var rawRange by
+      rememberSaveable(stateSaver = dateRangeSaver) {
+        mutableStateOf(chart.defaultRange(today, defaultFrom))
+      }
+  // Which default start date [rawRange] was derived from; null once the user picks a range
+  // manually. When it holds an old settings value, the range still reflects the former
+  // default and is re-derived from the current one when this page comes back.
+  var rangeFromDefault by
+      rememberSaveable(stateSaver = localDateSaver) { mutableStateOf(defaultFrom) }
+  LaunchedEffect(Unit) {
+    if (rangeFromDefault != null && rangeFromDefault != defaultFrom) {
+      rawRange = chart.defaultRange(today, defaultFrom)
+      rangeFromDefault = defaultFrom
+    }
+  }
   var showRangePicker by remember { mutableStateOf(false) }
   val orderedCategories =
       remember(data.settings.categories) { data.settings.categories.sortedBy { it.order } }
   // "" means the merged page shows the whole portfolio; otherwise the
-  // selected category's own curve.
+  // selected category's own curve. A non-null [assetPosition] drills further
+  // into one holding of that category. Holdings are per institution: the same
+  // instrument at two institutions is two different assets.
   var assetScopeId by rememberSaveable { mutableStateOf("") }
   val selectedCategory = orderedCategories.firstOrNull { it.id == assetScopeId }
+  var assetPosition by remember { mutableStateOf<PositionKey?>(null) }
+  // Charts never show days before the displayed scope was opened: the total
+  // view starts at the portfolio's earliest opening, a category view at that
+  // category's own opening (falling back to its earliest event), a holding
+  // view at the holding's earliest event.
+  val scopeStart =
+      remember(data, chart, assetScopeId, assetPosition, earliestOpening) {
+        if (chart != ChartType.ASSETS || assetScopeId.isEmpty()) {
+          earliestOpening
+        } else {
+          fun startOf(events: List<Event>): LocalDate? =
+              events.filterIsInstance<OpeningEvent>().minOfOrNull { it.localDate() }
+                  ?: events.minOfOrNull { it.localDate() }
+          val categoryStart = startOf(data.events.filter { it.touchesCategory(assetScopeId, data) })
+          val positionStart = assetPosition?.let { key ->
+            startOf(
+                data.events.filter { event ->
+                  event.positions().any {
+                    it.institutionId == key.institutionId && it.instrumentId == key.instrumentId
+                  }
+                }
+            )
+          }
+          positionStart ?: categoryStart ?: earliestOpening
+        }
+      }
+  val pickerEarliest = scopeStart ?: earliestEvent
+  val range = rawRange.clampStart(scopeStart)
 
   val monthlyFlows =
       remember(data.events, range, quotes.fxRates) { monthlyFlows(data, quotes.fxRates, range) }
@@ -236,8 +327,14 @@ fun ChartsScreen(
         DividendStatsCalculator.calculate(data, quotes.fxRates, range.from, range.to)
       }
   val rebalanceStats =
-      remember(data, quotes.fxRates, range) {
-        RebalanceStatsCalculator.calculate(data, quotes.fxRates, range.from, range.to)
+      remember(data, quotes.fxRates, range, data.settings.charts.mergeCashRelays) {
+        RebalanceStatsCalculator.calculate(
+            data,
+            quotes.fxRates,
+            range.from,
+            range.to,
+            mergeRelays = data.settings.charts.mergeCashRelays,
+        )
       }
   val dividendInstrumentColors =
       remember(data.instruments, data.settings.categories) {
@@ -252,10 +349,34 @@ fun ChartsScreen(
       remember(positions, snapshot.positionValues, data.instruments) {
         holdingsByInstitution(data, positions, snapshot.positionValues)
       }
+  val instrumentInstitutionRows =
+      remember(snapshot.positionValues, data.instruments) {
+        instrumentInstitutionRows(snapshot.positionValues, data)
+      }
+  val instrumentInstitutionHoldings =
+      remember(positions, snapshot.positionValues, data.instruments) {
+        holdingsByInstrumentInstitution(data, positions, snapshot.positionValues)
+      }
   val currencyRows = remember(snapshot.currencyValues) { currencyRows(snapshot) }
 
   val quotesFingerprint = remember(quotes) { quotesFingerprint(quotes) }
   var historyQuotesFingerprint by remember { mutableStateOf<String?>(null) }
+
+  // The curve content for the current scope. While a new range loads, the
+  // last rendered streams stay on screen instead of collapsing the page to a
+  // loading card — a shrinking list would clamp the user's scroll position.
+  val freshStreams =
+      remember(historyState, range, selectedCategory?.id, assetPosition) {
+        (historyState as? HistoryUiState.Ready)
+            ?.takeIf { it.result.from == range.from && it.result.to == range.to }
+            ?.let { scopeStreams(it.result, selectedCategory?.id, assetPosition) }
+      }
+  var lastStreams by remember { mutableStateOf<ScopeStreams?>(null) }
+  if (freshStreams != null) {
+    lastStreams = freshStreams
+  }
+  val streams = freshStreams ?: lastStreams
+  val flowScopeId = assetPosition?.let(::positionFlowKey) ?: selectedCategory?.id
 
   LaunchedEffect(chart, range, data.events.size) {
     if (!chart.needsHistory) return@LaunchedEffect
@@ -289,23 +410,18 @@ fun ChartsScreen(
           // range is still the open chart's default (i.e. the user has
           // not customized it), adopt the selected chart's default;
           // otherwise keep the user's choice.
-          if (range == chart.defaultRange(today)) {
-            range = selected.defaultRange(today)
+          if (rawRange == chart.defaultRange(today, defaultFrom)) {
+            rawRange = selected.defaultRange(today, defaultFrom)
+            rangeFromDefault = defaultFrom
           }
           chart = selected
         },
     )
-    if (chart == ChartType.ASSETS) {
-      CategorySelector(
-          categories = orderedCategories,
-          selectedId = selectedCategory?.id,
-          onSelected = { assetScopeId = it },
-      )
-    }
-
-    // A fresh scroll position per chart (and per selected scope) so a new
-    // page never opens halfway down with its first card clipped.
-    val listState = remember(chart, assetScopeId) { LazyListState() }
+    // A fresh scroll position per chart so a new page never opens halfway
+    // down with its first card clipped. Nothing on this page scrolls by
+    // itself: picking any scope inside the holdings tree keeps the current
+    // scroll position, and the user moves the page themselves.
+    val listState = remember(chart) { LazyListState() }
     // The day under the finger on the assets curve; the page header shows it
     // while the finger stays down and reverts to the live amount on lift.
     var chartProbe by remember { mutableStateOf<ChartProbe?>(null) }
@@ -324,12 +440,33 @@ fun ChartsScreen(
         ChartType.ASSETS ->
             assetsContent(
                 historyState = historyState,
-                range = range,
+                streams = streams,
+                flowScopeId = flowScopeId,
                 snapshot = snapshot,
                 data = data,
                 quotes = quotes,
                 positions = positions,
                 categoryId = selectedCategory?.id,
+                position = assetPosition,
+                // Re-tapping the highlighted row clears the selection back to
+                // the whole portfolio, like the old ✕.
+                onSelectCategory = { id ->
+                  if (assetScopeId == id && assetPosition == null) {
+                    assetScopeId = ""
+                    assetPosition = null
+                  } else {
+                    assetScopeId = id
+                    assetPosition = null
+                  }
+                },
+                onSelectPosition = { key ->
+                  if (assetPosition == key) {
+                    assetScopeId = ""
+                    assetPosition = null
+                  } else {
+                    assetPosition = key
+                  }
+                },
                 probe = chartProbe,
                 onProbe = { chartProbe = it },
                 onRetry = { onLoadHistory(range.from, range.to) },
@@ -350,7 +487,12 @@ fun ChartsScreen(
                 range = range,
             )
 
-        ChartType.REBALANCE -> rebalanceContent(stats = rebalanceStats, range = range)
+        ChartType.REBALANCE ->
+            rebalanceContent(
+                stats = rebalanceStats,
+                range = range,
+                mergeRelays = data.settings.charts.mergeCashRelays,
+            )
 
         ChartType.DIVIDENDS ->
             dividendsContent(
@@ -359,13 +501,22 @@ fun ChartsScreen(
                 instrumentColors = dividendInstrumentColors,
             )
 
-        ChartType.INSTITUTIONS ->
-            distributionContent(
-                title = "机构分布",
-                rows = institutionRows,
-                total = snapshot.totalValueCny,
-                holdings = institutionHoldings,
-            )
+        ChartType.INSTITUTIONS -> {
+          distributionContent(
+              title = "托管机构",
+              rows = institutionRows,
+              total = snapshot.totalValueCny,
+              holdings = institutionHoldings,
+              showHeader = true,
+          )
+          distributionContent(
+              title = "发行机构",
+              rows = instrumentInstitutionRows,
+              total = snapshot.totalValueCny,
+              holdings = instrumentInstitutionHoldings,
+              showHeader = true,
+          )
+        }
 
         ChartType.CURRENCIES ->
             distributionContent(
@@ -380,7 +531,11 @@ fun ChartsScreen(
       ChartRangeBar(
           range = range,
           today = today,
-          onShift = { range = it },
+          earliestStart = scopeStart,
+          onShift = {
+            rawRange = it
+            rangeFromDefault = null
+          },
           onPick = { showRangePicker = true },
       )
     }
@@ -390,103 +545,14 @@ fun ChartsScreen(
     DateRangePickerDialog(
         initial = range,
         today = today,
-        earliest = earliestEvent,
+        earliest = pickerEarliest,
         onDismiss = { showRangePicker = false },
         onConfirm = {
-          range = it
+          rawRange = it
+          rangeFromDefault = null
           showRangePicker = false
         },
     )
-  }
-}
-
-@Composable
-private fun CategorySelector(
-    categories: List<Category>,
-    selectedId: String?,
-    onSelected: (String) -> Unit,
-) {
-  var expanded by remember { mutableStateOf(false) }
-  val selected = categories.firstOrNull { it.id == selectedId }
-  val selectedName = selected?.name ?: "总资产"
-  val selectedColor = selected?.let(::categoryColor) ?: FolioGold
-  Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = true }
-                .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(text = "类别", style = MaterialTheme.typography.labelMedium, color = FolioMuted)
-      Spacer(modifier = Modifier.width(10.dp))
-      Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(selectedColor))
-      Spacer(modifier = Modifier.width(6.dp))
-      Text(text = selectedName, style = MaterialTheme.typography.titleSmall, color = FolioInk)
-      Spacer(modifier = Modifier.width(2.dp))
-      Icon(
-          imageVector = Icons.Outlined.ExpandMore,
-          contentDescription = "切换类别",
-          tint = FolioMuted,
-          modifier = Modifier.size(18.dp),
-      )
-    }
-    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-      DropdownMenuItem(
-          text = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(FolioGold))
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(text = "总资产", color = if (selectedId == null) FolioGold else FolioInk)
-            }
-          },
-          trailingIcon = {
-            if (selectedId == null) {
-              Icon(
-                  imageVector = Icons.Outlined.Check,
-                  contentDescription = null,
-                  tint = FolioGold,
-              )
-            }
-          },
-          onClick = {
-            onSelected("")
-            expanded = false
-          },
-      )
-      categories.forEach { category ->
-        val isSelected = category.id == selectedId
-        DropdownMenuItem(
-            text = {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier =
-                        Modifier.size(8.dp).clip(CircleShape).background(categoryColor(category))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = category.name,
-                    color = if (isSelected) FolioGold else FolioInk,
-                )
-              }
-            },
-            trailingIcon = {
-              if (isSelected) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = FolioGold,
-                )
-              }
-            },
-            onClick = {
-              onSelected(category.id)
-              expanded = false
-            },
-        )
-      }
-    }
   }
 }
 
@@ -566,6 +632,7 @@ private fun ChartHeader(
 private fun ChartRangeBar(
     range: DateRange,
     today: LocalDate,
+    earliestStart: LocalDate?,
     onShift: (DateRange) -> Unit,
     onPick: () -> Unit,
 ) {
@@ -577,7 +644,7 @@ private fun ChartRangeBar(
       RangeArrowButton(
           icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
           contentDescription = "上一区间",
-          enabled = true,
+          enabled = earliestStart == null || range.from.isAfter(earliestStart),
           onClick = { onShift(range.shiftBack()) },
       )
       Row(
@@ -612,141 +679,309 @@ private fun ChartRangeBar(
   }
 }
 
+/** The curve streams of the displayed scope and the flows keyed to match them. */
+private data class ScopeStreams(
+    val curve: List<DailyPortfolioValue>,
+    val adjusted: List<DailyPortfolioValue>,
+    val flows: List<DailyFlow>,
+)
+
+/** Flow key for a holding scope; distinct from every category id. */
+private fun positionFlowKey(position: PositionKey): String =
+    "${position.institutionId}/${position.instrumentId}"
+
 /**
- * The merged 总资产 page. With no category selected it shows the whole portfolio; with a category
- * selected it shows that category's curve, P&L, current amount and holdings. Both scopes share the
- * range and chart modes.
+ * The curve, its flow-adjusted twin, and the flows for the displayed scope: the whole portfolio,
+ * one category, or one holding. A holding folds its position flows into the category shape so the
+ * summary and the chart markers share one code path.
+ */
+private fun scopeStreams(
+    result: HistoryResult,
+    categoryId: String?,
+    position: PositionKey?,
+): ScopeStreams {
+  val curve: List<DailyPortfolioValue>
+  val adjusted: List<DailyPortfolioValue>
+  if (categoryId == null) {
+    curve = result.curve
+    adjusted = result.adjustedCurve
+  } else if (position != null) {
+    fun positionStream(points: List<DailyPortfolioValue>) = points.map { point ->
+      DailyPortfolioValue(
+          date = point.date,
+          totalCny = point.positionValues[position],
+          categoryValues = emptyMap(),
+          incomplete = point.positionValues[position] == null && point.incomplete,
+      )
+    }
+    curve = positionStream(result.curve)
+    adjusted = positionStream(result.adjustedCurve)
+  } else {
+    fun categoryStream(points: List<DailyPortfolioValue>) = points.map { point ->
+      DailyPortfolioValue(
+          date = point.date,
+          totalCny = point.categoryValues[categoryId],
+          categoryValues = emptyMap(),
+          incomplete = point.categoryValues[categoryId] == null && point.incomplete,
+      )
+    }
+    curve = categoryStream(result.curve)
+    adjusted = categoryStream(result.adjustedCurve)
+  }
+  val flows =
+      if (position != null) {
+        val key = positionFlowKey(position)
+        result.dailyFlows.mapNotNull { flow ->
+          flow.positionFlows[position]?.let { amount ->
+            val dividend = flow.dividendByPosition[position]
+            DailyFlow(
+                date = flow.date,
+                externalByCategory = mapOf(key to amount),
+                // Keep the dividend leg identifiable: a holding's folded flow
+                // carries it inside the external entry.
+                dividendByCategory = if (dividend != null) mapOf(key to dividend) else emptyMap(),
+            )
+          }
+        }
+      } else {
+        result.dailyFlows
+      }
+  return ScopeStreams(curve, adjusted, flows)
+}
+
+/**
+ * The merged 总资产 page. With no category selected the curve is the whole portfolio; with a category
+ * selected it is that category's. Tapping a holding drills into that position's own curve: a
+ * holding is one position (institution + instrument), so the same instrument at two institutions
+ * counts as two different assets. All scopes scroll with the page and share the chart modes.
  */
 private fun LazyListScope.assetsContent(
     historyState: HistoryUiState,
-    range: DateRange,
+    streams: ScopeStreams?,
+    flowScopeId: String?,
     snapshot: PortfolioSnapshot,
     data: PortfolioData,
     quotes: QuoteSnapshot,
     positions: Map<PositionKey, BigDecimal>,
     categoryId: String?,
+    position: PositionKey?,
+    onSelectCategory: (String) -> Unit,
+    onSelectPosition: (PositionKey) -> Unit,
     probe: ChartProbe?,
     onProbe: (ChartProbe?) -> Unit,
     onRetry: () -> Unit,
 ) {
-  val ready =
-      (historyState as? HistoryUiState.Ready)?.takeIf {
-        it.result.from == range.from && it.result.to == range.to
-      }
-
-  // The live amount of this scope heads the page; it never depends on the
+  // The amount of this scope heads the page; it never depends on the
   // selected range. While the finger is on the curve, the header instead
-  // shows the date and amount under it.
+  // shows the date and amount under it; otherwise it names what the curve
+  // actually displays: the whole portfolio, one category, or one holding.
   val currentCategory = categoryId?.let { id ->
     snapshot.categories.firstOrNull { it.category.id == id }
   }
+  val currentPositionValue = position?.let { snapshot.positionValues[it] }
+  val scopeLabel =
+      when {
+        position != null -> {
+          val instrument = data.instrument(position.instrumentId)
+          val institution = data.institutions.firstOrNull { it.id == position.institutionId }?.name
+          listOfNotNull(
+                  institution,
+                  instrument?.code?.takeIf { it.isNotBlank() },
+                  instrument?.name,
+              )
+              .joinToString(" ")
+        }
+        categoryId != null -> currentCategory?.category?.name ?: "总资产"
+        else -> "总资产"
+      }
+
   item {
     BigValueHeader(
-        label = probe?.dateLabel ?: "当前",
+        label = probe?.dateLabel ?: scopeLabel,
         value =
             formatCny(
                 probe?.valueCny
-                    ?: (if (categoryId == null) snapshot.totalValueCny
-                    else currentCategory?.valueCny)
+                    ?: when {
+                      position != null -> currentPositionValue
+                      categoryId == null -> snapshot.totalValueCny
+                      else -> currentCategory?.valueCny
+                    }
             ),
         color = FolioInk,
     )
   }
-
-  when {
-    ready != null -> {
-      val curve: List<DailyPortfolioValue>
-      val adjusted: List<DailyPortfolioValue>
-      if (categoryId == null) {
-        curve = ready.result.curve
-        adjusted = ready.result.adjustedCurve
-      } else {
-        fun categoryStream(points: List<DailyPortfolioValue>) = points.map { point ->
-          DailyPortfolioValue(
-              date = point.date,
-              totalCny = point.categoryValues[categoryId],
-              categoryValues = emptyMap(),
-              incomplete = point.categoryValues[categoryId] == null && point.incomplete,
+  // The item structure stays constant across loading/error/ready states so a
+  // scope switch (which reloads the range) never shifts the rows around the
+  // holdings tree under the user's finger.
+  item {
+    when {
+      streams != null ->
+          AssetChartSection(
+              curve = streams.curve,
+              adjustedCurve = streams.adjusted,
+              flows = streams.flows,
+              categoryId = flowScopeId,
+              onProbe = onProbe,
           )
-        }
-        curve = categoryStream(ready.result.curve)
-        adjusted = categoryStream(ready.result.adjustedCurve)
-      }
-      item {
-        HistorySummary(
-            curve = curve,
-            flows = ready.result.dailyFlows,
-            categoryId = categoryId,
-        )
-      }
-      item {
-        AssetChartSection(
-            curve = curve,
-            adjustedCurve = adjusted,
-            flows = ready.result.dailyFlows,
-            categoryId = categoryId,
-            onProbe = onProbe,
-        )
-      }
-    }
 
-    historyState is HistoryUiState.Error -> item { ErrorBlock(historyState.message, onRetry) }
-    historyState is HistoryUiState.Loading -> item { LoadingBlock(historyState.message) }
-    else -> item { LoadingBlock() }
+      historyState is HistoryUiState.Error -> ErrorBlock(historyState.message, onRetry)
+      else -> LoadingBlock((historyState as? HistoryUiState.Loading)?.message)
+    }
   }
-  if (categoryId != null) {
-    item {
-      CategoryHoldingsBlock(
-          data = data,
-          quotes = quotes,
-          snapshot = snapshot,
-          positions = positions,
-          categoryId = categoryId,
+  item {
+    if (streams != null) {
+      HistorySummary(
+          curve = streams.curve,
+          adjustedCurve = streams.adjusted,
+          flows = streams.flows,
+          categoryId = flowScopeId,
       )
     }
   }
+  // The tree is the page's scope navigator: every level shows its curve.
+  item {
+    ScopeHoldingsTree(
+        data = data,
+        quotes = quotes,
+        snapshot = snapshot,
+        positions = positions,
+        scopeCategoryId = categoryId,
+        selectedPosition = position,
+        onSelectCategory = onSelectCategory,
+        onSelectPosition = onSelectPosition,
+    )
+  }
 }
 
+/**
+ * Three-level holdings navigator: the whole portfolio, its categories, and each category's
+ * positions. Tapping a level shows its curve; the level of the current scope stays expanded.
+ */
 @Composable
-private fun CategoryHoldingsBlock(
+private fun ScopeHoldingsTree(
     data: PortfolioData,
     quotes: QuoteSnapshot,
     snapshot: PortfolioSnapshot,
     positions: Map<PositionKey, BigDecimal>,
-    categoryId: String,
+    scopeCategoryId: String?,
+    selectedPosition: PositionKey?,
+    onSelectCategory: (String) -> Unit,
+    onSelectPosition: (PositionKey) -> Unit,
 ) {
-  val holdings =
-      remember(categoryId, positions, data.instruments, snapshot) {
-        positions.entries
-            .filter { (key, quantity) ->
-              quantity.signum() != 0 && data.instrument(key.instrumentId)?.categoryId == categoryId
-            }
-            .sortedByDescending { (key, _) -> snapshot.positionValues[key] ?: BigDecimal.ZERO }
+  val orderedCategories =
+      remember(data.settings.categories) { data.settings.categories.sortedBy { it.order } }
+  // Positions of the expanded category (the one the chart is scoped to).
+  val expandedHoldings =
+      remember(scopeCategoryId, positions, data.instruments, snapshot) {
+        if (scopeCategoryId == null) {
+          emptyList()
+        } else {
+          positions.entries
+              .filter { (key, quantity) ->
+                quantity.signum() != 0 &&
+                    data.instrument(key.instrumentId)?.categoryId == scopeCategoryId
+              }
+              .sortedByDescending { (key, _) -> snapshot.positionValues[key] ?: BigDecimal.ZERO }
+        }
       }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+      // The whole portfolio is the default scope and has no row of its own;
+      // tapping the highlighted row again clears back to it.
       SectionTitle("持仓明细")
-      if (holdings.isEmpty()) {
-        Text(
-            text = "该类别暂无持仓",
-            style = MaterialTheme.typography.bodySmall,
-            color = FolioMuted,
-        )
-      } else {
-        holdings.forEachIndexed { index, (key, quantity) ->
-          if (index > 0) {
-            HorizontalDivider(color = FolioDivider)
+      orderedCategories.forEachIndexed { index, category ->
+        val summary = snapshot.categories.firstOrNull { it.category.id == category.id }
+        val expanded = scopeCategoryId == category.id
+        if (index > 0) {
+          HorizontalDivider(color = FolioDivider)
+        }
+        TreeNode(
+            selected = expanded && selectedPosition == null,
+            onClick = { onSelectCategory(category.id) },
+        ) {
+          Row(
+              modifier = Modifier.padding(vertical = 9.dp),
+              verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+                modifier = Modifier.size(7.dp).clip(CircleShape).background(categoryColor(category))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = category.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = FolioInk,
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = formatPercent(summary?.share),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = formatCny(summary?.valueCny),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.width(2.dp))
+            Icon(
+                imageVector =
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = FolioMuted,
+                modifier = Modifier.size(16.dp),
+            )
           }
-          HoldingRow(
-              data = data,
-              quotes = quotes,
-              snapshot = snapshot,
-              key = key,
-              quantity = quantity,
-          )
+        }
+        if (expanded) {
+          if (expandedHoldings.isEmpty()) {
+            Text(
+                text = "该类别暂无持仓",
+                modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 9.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = FolioMuted,
+            )
+          } else {
+            expandedHoldings.forEach { (key, quantity) ->
+              TreeNode(
+                  modifier = Modifier.padding(start = 16.dp),
+                  selected = key == selectedPosition,
+                  onClick = { onSelectPosition(key) },
+              ) {
+                HoldingRow(
+                    data = data,
+                    quotes = quotes,
+                    snapshot = snapshot,
+                    key = key,
+                    quantity = quantity,
+                )
+              }
+            }
+          }
         }
       }
     }
+  }
+}
+
+/** One tappable row of [ScopeHoldingsTree]; the selected row carries a gold tint. */
+@Composable
+private fun TreeNode(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+  Box(
+      modifier =
+          modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(8.dp))
+              .background(if (selected) Color(0xFFFDEFD8) else Color.Transparent)
+              .clickable(onClick = onClick)
+  ) {
+    content()
   }
 }
 
@@ -1229,10 +1464,14 @@ private fun shortDate(date: LocalDate): String = "${date.monthValue}月${date.da
 /** The day under the user's finger on a curve: its display label and amount. */
 private data class ChartProbe(val dateLabel: String, val valueCny: BigDecimal)
 
-private fun LazyListScope.rebalanceContent(stats: RebalanceStats, range: DateRange) {
+private fun LazyListScope.rebalanceContent(
+    stats: RebalanceStats,
+    range: DateRange,
+    mergeRelays: Boolean,
+) {
   if (stats.count == 0) {
     item { EmptyBlock("所选区间内没有调仓（不同标的之间的转账）。") }
-    item { RebalanceFootnote(stats) }
+    item { RebalanceFootnote(stats, mergeRelays) }
     return
   }
   item {
@@ -1265,11 +1504,11 @@ private fun LazyListScope.rebalanceContent(stats: RebalanceStats, range: DateRan
   if (stats.topPairs.isNotEmpty()) {
     item { RebalancePairsBlock(pairs = stats.topPairs, range = range, records = stats.records) }
   }
-  item { RebalanceFootnote(stats) }
+  item { RebalanceFootnote(stats, mergeRelays) }
 }
 
 @Composable
-private fun RebalanceFootnote(stats: RebalanceStats) {
+private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
   val excluded = buildList {
     if (stats.accountMoveCount > 0) add("同一标的换机构 ${stats.accountMoveCount} 笔")
     if (stats.fxSwapCount > 0) add("现金换汇 ${stats.fxSwapCount} 笔")
@@ -1277,6 +1516,9 @@ private fun RebalanceFootnote(stats: RebalanceStats) {
   }
   val text = buildString {
     append("口径：只统计不同标的之间的转账，同一天多笔计 1 个调仓日")
+    if (mergeRelays) {
+      append("；先卖出再经现金买入其他标的、金额相近的合并为一笔调仓")
+    }
     if (excluded.isNotEmpty()) {
       append("；${excluded.joinToString("、")}未计入")
     }
@@ -1690,14 +1932,20 @@ private fun LazyListScope.distributionContent(
     rows: List<DistributionRowData>,
     total: BigDecimal,
     holdings: Map<String, List<InstitutionHolding>>? = null,
+    showHeader: Boolean = false,
 ) {
   item {
     if (rows.isEmpty()) {
-      EmptyBlock("暂无$title 数据。")
+      EmptyBlock("暂无${title}数据。")
     } else {
       // Which row is expanded; only used when drill-down details exist.
       var expandedId by remember { mutableStateOf<String?>(null) }
       WhiteBlock {
+        if (showHeader) {
+          Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+            SectionTitle(title)
+          }
+        }
         rows.forEachIndexed { index, row ->
           if (index > 0) {
             HorizontalDivider(color = FolioDivider)
@@ -1723,9 +1971,11 @@ private fun LazyListScope.distributionContent(
 @Composable
 private fun HistorySummary(
     curve: List<DailyPortfolioValue>,
+    adjustedCurve: List<DailyPortfolioValue>,
     flows: List<DailyFlow>,
     categoryId: String?,
 ) {
+  val rangeReturn = adjustedReturn(adjustedCurve)
   val start = curve.firstOrNull { it.totalCny != null }?.totalCny
   val end = curve.lastOrNull { it.totalCny != null }?.totalCny
   val change = if (start != null && end != null) end.subtract(start) else null
@@ -1785,7 +2035,7 @@ private fun HistorySummary(
       SummaryLine(
           label = "市场盈亏",
           value = formatCny(marketPnl),
-          sub = "价格 + 分红 − 费用",
+          sub = rangeReturn?.let { "区间市场收益 " + formatPercent(it) },
           color = marketColor,
       )
       HorizontalDivider(color = FolioDivider)
@@ -1794,10 +2044,137 @@ private fun HistorySummary(
   }
 }
 
+/** How the asset curve's flow markers treat dividend income. */
+enum class FlowMarkerMode {
+  /** No markers. */
+  NONE,
+
+  /** Mark capital flows, but leave dividends and dividends passed straight out unmarked. */
+  EX_DIVIDENDS,
+
+  /** Mark every flow, dividends included. */
+  ALL,
+  ;
+
+  /** The label the cycling marker button wears while in this mode. */
+  val label: String
+    get() =
+        when (this) {
+          NONE -> "无标记"
+          EX_DIVIDENDS -> "剔除分红"
+          ALL -> "全部"
+        }
+
+  /** The mode the cycling marker button steps to from this one. */
+  fun cycled(): FlowMarkerMode =
+      when (this) {
+        NONE -> EX_DIVIDENDS
+        EX_DIVIDENDS -> ALL
+        ALL -> NONE
+      }
+}
+
 /**
- * The asset curve with its flow markers, plus a toggle between the actual asset curve and the
- * flow-adjusted ("market only") one, the latter being the default view. [onProbe] reports the day
- * under the user's finger while it touches the curve, and null when it lifts.
+ * One arrow marker per day with a non-market change, keyed by date, or empty when [markerMode] is
+ * [FlowMarkerMode.NONE]. For a single category any money arriving (from outside or from another
+ * category) is an inflow, so no separate "reallocation" marker is needed; the total curve only
+ * counts money crossing the portfolio boundary, where the two legs of a dividend cancel out — a
+ * dividend is market income, never an external inflow, so the total curve never marks one.
+ *
+ * "Exclude dividends" drops the dividend legs themselves, and also the outflow that is a dividend
+ * being passed straight out again: when a scope receives a dividend and transfers out at least that
+ * much on the same day, that portion of the outflow is dividend money leaving, not capital.
+ */
+internal fun flowMarkerValues(
+    flows: List<DailyFlow>,
+    categoryId: String?,
+    markerMode: FlowMarkerMode,
+): Map<LocalDate, BigDecimal> {
+  if (markerMode == FlowMarkerMode.NONE) {
+    return emptyMap()
+  }
+  val excludeDividends = markerMode == FlowMarkerMode.EX_DIVIDENDS
+  return flows
+      .mapNotNull { flow -> markerFor(flow, categoryId, excludeDividends)?.let { flow.date to it } }
+      .toMap()
+}
+
+/** The day's marker value for the scope, or null when the day carries none. */
+private fun markerFor(
+    flow: DailyFlow,
+    categoryId: String?,
+    excludeDividends: Boolean,
+): BigDecimal? {
+  if (categoryId == null) {
+    // Dividends received anywhere this day, from either leg map so that
+    // same-category dividends count too.
+    val dividendIn =
+        flow.dividendByPosition.values.fold(BigDecimal.ZERO) { acc, value ->
+          if (value.signum() > 0) acc.add(value) else acc
+        }
+    val grossOutflow =
+        flow.externalByCategory.values.fold(BigDecimal.ZERO) { acc, value ->
+          if (value.signum() < 0) acc.subtract(value) else acc
+        }
+    val funded =
+        if (excludeDividends && dividendIn.signum() > 0 && grossOutflow >= dividendIn) {
+          dividendIn
+        } else {
+          BigDecimal.ZERO
+        }
+    val net = flow.netTotal.add(funded)
+    return if (net.signum() == 0) null else net
+  }
+  val external = flow.externalByCategory[categoryId] ?: BigDecimal.ZERO
+  val internal = flow.internalByCategory[categoryId] ?: BigDecimal.ZERO
+  if (!excludeDividends) {
+    val net = external.add(internal)
+    return when {
+      external.signum() == 0 && internal.signum() == 0 -> null
+      net.signum() != 0 -> net
+      // Same-day opposite entries cancel in the net; fall back to a single
+      // leg so the day still shows a direction.
+      external.signum() != 0 -> external
+      else -> internal
+    }
+  }
+  val dividendLeg = flow.dividendByCategory[categoryId] ?: BigDecimal.ZERO
+  // The dividend leg rides inside the internal entries for a category and
+  // inside the folded external entry for a holding; split it out.
+  val hasInternal = flow.internalByCategory.containsKey(categoryId)
+  var externalRest = if (hasInternal) external else external.subtract(dividendLeg)
+  var internalRest = if (hasInternal) internal.subtract(dividendLeg) else internal
+  val dividendIn = if (dividendLeg.signum() > 0) dividendLeg else BigDecimal.ZERO
+  // A dividend received here and passed straight out again in full on the
+  // same day: that portion of the outflow is dividend money leaving, not a
+  // capital flow. Take it off the day's outflows, external legs first.
+  val otherOutflow =
+      externalRest.min(BigDecimal.ZERO).abs().add(internalRest.min(BigDecimal.ZERO).abs())
+  if (dividendIn.signum() > 0 && otherOutflow >= dividendIn) {
+    var remaining = dividendIn
+    if (externalRest.signum() < 0) {
+      val take = remaining.min(externalRest.abs())
+      externalRest = externalRest.add(take)
+      remaining = remaining.subtract(take)
+    }
+    if (remaining.signum() > 0 && internalRest.signum() < 0) {
+      internalRest = internalRest.add(remaining.min(internalRest.abs()))
+    }
+  }
+  val net = externalRest.add(internalRest)
+  return when {
+    externalRest.signum() == 0 && internalRest.signum() == 0 -> null
+    net.signum() != 0 -> net
+    externalRest.signum() != 0 -> externalRest
+    else -> internalRest
+  }
+}
+
+/**
+ * The asset curve with its display toggles and flow markers. The flow toggle reads unselected while
+ * the curve excludes flows (the default view); one cycling button steps through the marker modes,
+ * starting at [FlowMarkerMode.NONE]. [onProbe] reports the day under the user's finger while it
+ * touches the curve, and null when it lifts.
  */
 @Composable
 private fun AssetChartSection(
@@ -1808,62 +2185,35 @@ private fun AssetChartSection(
     onProbe: (ChartProbe?) -> Unit,
 ) {
   var marketOnly by rememberSaveable { mutableStateOf(true) }
-  var showMarkers by rememberSaveable { mutableStateOf(false) }
+  var markerMode by rememberSaveable { mutableStateOf(FlowMarkerMode.NONE) }
   val hasAdjusted = adjustedCurve.isNotEmpty()
   val display = if (marketOnly && hasAdjusted) adjustedCurve else curve
-  val rangeReturn = if (marketOnly) adjustedReturn(adjustedCurve) else null
 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      ChartModeChip(label = "不含资金流", selected = marketOnly, onClick = { marketOnly = true })
-      ChartModeChip(label = "含资金流", selected = !marketOnly, onClick = { marketOnly = false })
-      ChartModeChip(
-          label = "资金标记",
-          selected = showMarkers,
-          onClick = { showMarkers = !showMarkers },
+      FolioModeChip(
+          label = "含资金流",
+          selected = !marketOnly,
+          onClick = { marketOnly = !marketOnly },
       )
-    }
-    if (rangeReturn != null) {
-      Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.End,
-      ) {
-        Text(
-            text = "区间市场收益 " + formatPercent(rangeReturn),
-            style = MaterialTheme.typography.labelMedium,
-            color = pnlColor(rangeReturn),
-        )
-      }
+      FolioModeChip(
+          label = markerMode.label,
+          selected = markerMode != FlowMarkerMode.NONE,
+          onClick = { markerMode = markerMode.cycled() },
+      )
     }
     HistoryLineChart(
         display,
         curve,
         flows,
         categoryId,
-        showMarkers,
+        markerMode,
         percentYAxis = marketOnly && hasAdjusted,
         onProbe = onProbe,
-    )
-  }
-}
-
-@Composable
-private fun ChartModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-  Box(
-      modifier =
-          Modifier.clip(RoundedCornerShape(8.dp))
-              .background(if (selected) Color(0xFFFDEFD8) else Color(0xFFF3F4F3))
-              .clickable(onClick = onClick)
-              .padding(horizontal = 10.dp, vertical = 5.dp)
-  ) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (selected) FolioGold else FolioMuted,
     )
   }
 }
@@ -1924,7 +2274,7 @@ private fun HistoryLineChart(
     rawCurve: List<DailyPortfolioValue>? = null,
     flows: List<DailyFlow> = emptyList(),
     categoryId: String? = null,
-    showMarkers: Boolean = false,
+    markerMode: FlowMarkerMode = FlowMarkerMode.NONE,
     percentYAxis: Boolean = false,
     onProbe: (ChartProbe?) -> Unit,
 ) {
@@ -1984,45 +2334,9 @@ private fun HistoryLineChart(
 
   fun probeLabel(date: LocalDate): String =
       if (spansYears) "${date.year}年${shortDate(date)}" else shortDate(date)
-  // Days with a non-market change: external money gets an arrow, movement
-  // between categories gets a neutral diamond.
-  // One marker per day with a non-market change. For a single category any
-  // money arriving (from outside or from another category) is an inflow, so
-  // no separate "reallocation" marker is needed; the total curve only counts
-  // money crossing the portfolio boundary.
+  // One arrow marker per day with a non-market change, per the marker mode.
   val flowMarkers =
-      remember(flows, categoryId, showMarkers) {
-        if (!showMarkers) {
-          return@remember emptyMap<LocalDate, BigDecimal>()
-        }
-        flows
-            .mapNotNull { flow ->
-              val net = if (categoryId == null) flow.netTotal else flow.netFor(categoryId)
-              val anyChange =
-                  if (categoryId == null) {
-                    net.signum() != 0
-                  } else {
-                    (flow.externalByCategory[categoryId]?.signum() ?: 0) != 0 ||
-                        (flow.internalByCategory[categoryId]?.signum() ?: 0) != 0
-                  }
-              if (!anyChange) {
-                null
-              } else {
-                // Same-day opposite entries cancel in the net; fall back to the
-                // external leg so the day still shows a direction.
-                val direction =
-                    when {
-                      net.signum() != 0 -> net
-                      categoryId != null ->
-                          flow.externalByCategory[categoryId]
-                              ?: flow.internalByCategory.getValue(categoryId)
-                      else -> net
-                    }
-                flow.date to direction
-              }
-            }
-            .toMap()
-      }
+      remember(flows, categoryId, markerMode) { flowMarkerValues(flows, categoryId, markerMode) }
   val hasMarkers = flowMarkers.isNotEmpty()
 
   WhiteBlock {
@@ -2293,7 +2607,13 @@ private fun BigPnlHeader(label: String, pnl: BigDecimal?, incomplete: Boolean) {
 @Composable
 private fun BigValueHeader(label: String, value: String, color: Color) {
   Column(modifier = Modifier.padding(top = 4.dp)) {
-    Text(text = label, style = MaterialTheme.typography.labelMedium, color = FolioMuted)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = FolioMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
     Spacer(modifier = Modifier.height(2.dp))
     Text(
         text = value,
@@ -2687,6 +3007,83 @@ private fun DistributionRowItem(
 }
 
 /**
+ * One drill-down row. [InstitutionHolding.custody], when present, is appended to the detail line
+ * ("custody · quantity unit") so rows stay distinguishable when instrument names repeat across
+ * custody institutions; cash rows show it on their own line under the name.
+ */
+@Composable
+private fun InstitutionHoldingRow(holding: InstitutionHolding) {
+  if (holding.isCash) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+            text = holding.name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = FolioInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = formatCashCny(holding.valueCny),
+            style = MaterialTheme.typography.labelLarge,
+            color = FolioInk,
+        )
+      }
+      val custody = holding.custody
+      if (custody != null) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = custody,
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  } else {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text(
+          text = holding.name,
+          style = MaterialTheme.typography.bodyMedium,
+          color = FolioInk,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+            text =
+                buildString {
+                  holding.custody?.let { append(it).append(" · ") }
+                  append(formatQuantity(holding.quantity)).append(" ").append(holding.unit)
+                },
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = formatCny(holding.valueCny),
+            style = MaterialTheme.typography.labelLarge,
+            color = FolioInk,
+        )
+      }
+    }
+  }
+}
+
+/**
  * Drill-down card below an expanded 机构分布 row: each position held at this institution with its
  * quantity (in the instrument's own unit) and current CNY value. Unlike the 类别盈亏 card, this shows
  * holdings, not P&L, and amounts stay neutral; cash rows carry no quantity, only the value.
@@ -2704,61 +3101,6 @@ private fun InstitutionHoldingsCard(holdings: List<InstitutionHolding>) {
         HorizontalDivider(color = FolioDivider)
       }
       InstitutionHoldingRow(holding)
-    }
-  }
-}
-
-@Composable
-private fun InstitutionHoldingRow(holding: InstitutionHolding) {
-  if (holding.isCash) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(
-          text = holding.name,
-          style = MaterialTheme.typography.bodyMedium,
-          color = FolioInk,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-      )
-      Spacer(modifier = Modifier.weight(1f))
-      Text(
-          text = formatCashCny(holding.valueCny),
-          style = MaterialTheme.typography.labelLarge,
-          color = FolioInk,
-      )
-    }
-  } else {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-      Text(
-          text = holding.name,
-          style = MaterialTheme.typography.bodyMedium,
-          color = FolioInk,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(modifier = Modifier.height(2.dp))
-      Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-            text = formatQuantity(holding.quantity) + " " + holding.unit,
-            style = MaterialTheme.typography.bodySmall,
-            color = FolioMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = formatCny(holding.valueCny),
-            style = MaterialTheme.typography.labelLarge,
-            color = FolioInk,
-        )
-      }
     }
   }
 }
@@ -2885,55 +3227,99 @@ private fun categoryIcon(categoryId: String): ImageVector =
       else -> Icons.AutoMirrored.Outlined.ShowChart
     }
 
+private val distributionPalette =
+    listOf(
+        FolioGold,
+        FolioCoral,
+        Color(0xFF0984E3),
+        Color(0xFF6C5CE7),
+        FolioGreen,
+        Color(0xFFB2BEC3),
+    )
+
+/** Row name for instruments whose 标的机构 is empty. */
+internal const val UNSET_INSTRUMENT_INSTITUTION = "未设置机构"
+
+/** Display name of a custody institution: chart alias, then regular name, then the raw id. */
+private fun institutionDisplayName(data: PortfolioData, institutionId: String): String =
+    data.institutions.firstOrNull { it.id == institutionId }?.let { it.chartAlias ?: it.name }
+        ?: institutionId
+
 private fun institutionRows(
     snapshot: PortfolioSnapshot,
     data: PortfolioData,
 ): List<DistributionRowData> {
-  val palette =
-      listOf(
-          FolioGold,
-          FolioCoral,
-          Color(0xFF0984E3),
-          Color(0xFF6C5CE7),
-          FolioGreen,
-          Color(0xFFB2BEC3),
-      )
   // Institutions without any current value are noise in the distribution.
   val withNames =
       snapshot.brokerValues
           .filter { (_, value) -> value.signum() != 0 }
-          .map { (id, value) ->
-            val institution = data.institutions.firstOrNull { it.id == id }
-            val name = institution?.chartAlias ?: institution?.name ?: id
-            Triple(id, name, value)
-          }
+          .map { (id, value) -> Triple(id, institutionDisplayName(data, id), value) }
           .sortedByDescending { it.third }
   return withNames.mapIndexed { index, (id, name, value) ->
-    DistributionRowData(id, name, value, palette[index % palette.size])
+    DistributionRowData(id, name, value, distributionPalette[index % distributionPalette.size])
   }
 }
 
 /**
- * Per-institution position detail for the 机构分布 drill-down: each held instrument with its quantity
- * (in the instrument's own unit) and current CNY value. Zero-quantity positions are noise; cash
- * positions carry no quantity display, only their value.
+ * Current value grouped by each instrument's own institution (fund company, issuer, …), largest
+ * first. Instruments without an institution name gather under [UNSET_INSTRUMENT_INSTITUTION];
+ * positions that cannot be priced are left out.
  */
-private fun holdingsByInstitution(
+internal fun instrumentInstitutionValues(
+    positionValues: Map<PositionKey, BigDecimal?>,
+    data: PortfolioData,
+): Map<String, BigDecimal> {
+  val totals = linkedMapOf<String, BigDecimal>()
+  positionValues.forEach { (key, value) ->
+    if (value == null) return@forEach
+    val instrument = data.instrument(key.instrumentId) ?: return@forEach
+    val name = instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
+    totals[name] = (totals[name] ?: BigDecimal.ZERO).add(value)
+  }
+  return totals.entries
+      .filter { (_, value) -> value.signum() != 0 }
+      .sortedByDescending { it.value }
+      .associate { it.key to it.value }
+}
+
+private fun instrumentInstitutionRows(
+    positionValues: Map<PositionKey, BigDecimal?>,
+    data: PortfolioData,
+): List<DistributionRowData> =
+    instrumentInstitutionValues(positionValues, data).entries.mapIndexed { index, entry ->
+      DistributionRowData(
+          id = entry.key,
+          name = entry.key,
+          value = entry.value,
+          color = distributionPalette[index % distributionPalette.size],
+      )
+    }
+
+/**
+ * Per-group position detail for the distribution drill-downs: each held instrument with its
+ * quantity (in the instrument's own unit) and current CNY value. Zero-quantity positions are noise;
+ * cash positions carry no quantity display, only their value. [custodyOf] fills in the custody
+ * institution name for rows whose group is not itself a custody institution.
+ */
+private fun holdingsGrouped(
     data: PortfolioData,
     positions: Map<PositionKey, BigDecimal>,
     positionValues: Map<PositionKey, BigDecimal?>,
+    groupOf: (PositionKey, Instrument) -> String,
+    custodyOf: ((PositionKey) -> String)? = null,
 ): Map<String, List<InstitutionHolding>> {
   return positions
       .filter { (_, quantity) -> quantity.signum() != 0 }
       .mapNotNull { (key, quantity) ->
         val instrument = data.instrument(key.instrumentId) ?: return@mapNotNull null
-        key.institutionId to
+        groupOf(key, instrument) to
             InstitutionHolding(
                 name = instrument.name,
                 quantity = quantity,
                 unit = instrument.unit,
                 valueCny = positionValues[key],
                 isCash = instrument.kind == InstrumentKind.CASH,
+                custody = custodyOf?.invoke(key),
             )
       }
       .groupBy { it.first }
@@ -2946,6 +3332,32 @@ private fun holdingsByInstitution(
             )
       }
 }
+
+/** Per-institution position detail for the 机构分布 drill-down. */
+private fun holdingsByInstitution(
+    data: PortfolioData,
+    positions: Map<PositionKey, BigDecimal>,
+    positionValues: Map<PositionKey, BigDecimal?>,
+): Map<String, List<InstitutionHolding>> =
+    holdingsGrouped(data, positions, positionValues, groupOf = { key, _ -> key.institutionId })
+
+/** Per-instrument-institution position detail for the 发行机构分布 drill-down. */
+private fun holdingsByInstrumentInstitution(
+    data: PortfolioData,
+    positions: Map<PositionKey, BigDecimal>,
+    positionValues: Map<PositionKey, BigDecimal?>,
+): Map<String, List<InstitutionHolding>> =
+    holdingsGrouped(
+        data,
+        positions,
+        positionValues,
+        groupOf = { _, instrument ->
+          instrument.institutionName.trim().ifBlank { UNSET_INSTRUMENT_INSTITUTION }
+        },
+        // Same instrument names can sit at different custody institutions; carry the custody
+        // name so the rows stay distinguishable.
+        custodyOf = { key -> institutionDisplayName(data, key.institutionId) },
+    )
 
 private fun currencyRows(snapshot: PortfolioSnapshot): List<DistributionRowData> {
   val colors =

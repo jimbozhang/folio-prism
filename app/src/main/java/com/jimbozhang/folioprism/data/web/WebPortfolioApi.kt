@@ -179,18 +179,25 @@ class WebPortfolioApi(
         hasMissingPrices = snapshot.hasMissingPrices,
         categories =
             snapshot.categories.map { category ->
+              val isCash = category.category.id == CategoryIds.CASH
               CategoryViewDto(
                   id = category.category.id,
                   name = category.category.name,
                   color = category.category.color,
                   order = category.category.order,
                   specialRule = category.category.specialRule,
-                  isCash = category.category.id == CategoryIds.CASH,
+                  isCash = isCash,
                   valueCny = category.valueCny.plain(),
                   share = category.share.plain(),
-                  targetPct = category.category.targetPct.plain(),
-                  minPct = category.category.minPct.plain(),
-                  maxPct = category.category.maxPct.plain(),
+                  // Cash target is the residual of the other categories, not the stored value.
+                  targetPct =
+                      if (isCash) {
+                        SnapshotCalculator.derivedCashTargetPct(data.settings.categories).plain()
+                      } else {
+                        category.category.targetPct.plain()
+                      },
+                  minPct = if (isCash) null else category.category.minPct.plain(),
+                  maxPct = if (isCash) null else category.category.maxPct.plain(),
                   inRange = category.inRange,
                   incomplete = category.incomplete,
                   targetValueCny = category.targetValueCny.plainOrNull(),

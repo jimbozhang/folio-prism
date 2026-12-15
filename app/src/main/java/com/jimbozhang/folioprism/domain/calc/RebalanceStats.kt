@@ -82,7 +82,10 @@ data class RebalancePair(
  * Only transfers between different instruments count as rebalancing; moving the same instrument to
  * another institution and cash-to-cash currency exchange are reported separately and excluded from
  * the frequency figures. Amounts use the current FX rates; unpriceable legs leave the amount null
- * but the trade still counts.
+ * but the trade still counts. A sale into a cash account followed by a purchase from the same cash
+ * account collapses into a single A → B rebalance dated on the purchase when the two cash amounts
+ * match closely: equal amounts merge completely, and otherwise only the shared part merges while
+ * the remainder keeps its original sell or buy record.
  */
 data class RebalanceStats(
     val count: Int,
@@ -106,13 +109,39 @@ data class RebalanceStats(
 
 object RebalanceStatsCalculator {
 
+  /**
+   * Two relay legs count as the same money when their cash amounts differ by at most this fraction
+   * of the larger amount. Exactly equal amounts merge completely; anything else inside the
+   * tolerance merges only its shared part, so the books still balance.
+   */
+  private val RELAY_AMOUNT_TOLERANCE = BigDecimal("0.05")
+
+  /** Rounding scale for the matched/remainder fractions of a partially merged relay. */
+  private const val FRACTION_SCALE = 10
+
+  /** One transfer event that passed the exclusion filters, awaiting relay merging. */
+  private class PendingTrade(
+      val event: TransferEvent,
+      val fromInstrument: Instrument,
+      val toInstrument: Instrument,
+      val direction: RebalanceDirection,
+      /** Native value of the sold leg; null when it cannot be priced. */
+      val outNative: BigDecimal?,
+      /** Native value of the bought leg; null when it cannot be priced. */
+      val inNative: BigDecimal?,
+      val outFx: BigDecimal?,
+      val inFx: BigDecimal?,
+      val feeLossCny: BigDecimal,
+  )
+
   fun calculate(
       data: PortfolioData,
       fxRates: Map<String, BigDecimal>,
       from: LocalDate,
       to: LocalDate,
+      mergeRelays: Boolean = true,
   ): RebalanceStats {
-    val records = mutableListOf<RebalanceRecord>()
+    val pending = mutableListOf<PendingTrade>()
     var accountMoveCount = 0
     var fxSwapCount = 0
     var cashCategoryCount = 0
@@ -158,9 +187,9 @@ object RebalanceStatsCalculator {
             return@forEach
           }
 
-          val outFrequency = fxRate(fromInstrument.currency, fxRates)
-          val inFrequency = fxRate(toInstrument.currency, fxRates)
-          if (outFrequency == null || inFrequency == null) incomplete = true
+          val outFx = fxRate(fromInstrument.currency, fxRates)
+          val inFx = fxRate(toInstrument.currency, fxRates)
+          if (outFx == null || inFx == null) incomplete = true
           val outNative = legValue(fromInstrument, event.fromQuantity, event.fromPrice)
           val inNative = legValue(toInstrument, event.toQuantity, event.toPrice)
           if (outNative == null || inNative == null) incomplete = true
@@ -174,23 +203,23 @@ object RebalanceStatsCalculator {
                 else -> RebalanceDirection.ASSET_TO_ASSET
               }
 
-          records +=
-              RebalanceRecord(
-                  date = event.localDate(),
+          pending +=
+              PendingTrade(
+                  event = event,
+                  fromInstrument = fromInstrument,
+                  toInstrument = toInstrument,
                   direction = direction,
-                  fromCategoryId = fromInstrument.categoryId,
-                  fromCategoryName = categoryName(data, fromInstrument.categoryId),
-                  fromInstrumentLabel = instrumentLabel(fromInstrument),
-                  toCategoryId = toInstrument.categoryId,
-                  toCategoryName = categoryName(data, toInstrument.categoryId),
-                  toInstrumentLabel = instrumentLabel(toInstrument),
-                  outCny =
-                      outNative?.let { outFrequency?.let { fx -> it.multiply(fx) } }?.toCnyAmount(),
-                  inCny =
-                      inNative?.let { inFrequency?.let { fx -> it.multiply(fx) } }?.toCnyAmount(),
+                  outNative = outNative,
+                  inNative = inNative,
+                  outFx = outFx,
+                  inFx = inFx,
                   feeLossCny = feeLossCny(event, fxRates),
               )
         }
+
+    val records =
+        if (mergeRelays) mergeCashRelays(data, pending)
+        else pending.map { originalRecord(data, it) }
 
     val days = records.map { it.date }.distinct().sorted()
     val months = monthlyActivity(records, from, to)
@@ -212,6 +241,197 @@ object RebalanceStatsCalculator {
         cashCategoryCount = cashCategoryCount,
         incomplete = incomplete,
     )
+  }
+
+  /**
+   * Turns the pending trades into records, collapsing cash pass-throughs: a sale into a cash
+   * account followed by a purchase from the same cash account becomes one ASSET_TO_ASSET record
+   * dated on the purchase, when the two cash amounts match closely. A sell-and-rebuy of the same
+   * instrument is not a relay. When the amounts only roughly match, the shared part merges and the
+   * remainder keeps its original sell or buy record, so the books still balance.
+   */
+  private fun mergeCashRelays(
+      data: PortfolioData,
+      pending: List<PendingTrade>,
+  ): List<RebalanceRecord> {
+    val sellToBuy = mutableMapOf<PendingTrade, PendingTrade>()
+    val buyToSell = mutableMapOf<PendingTrade, PendingTrade>()
+    val consumedSells = mutableSetOf<PendingTrade>()
+    // Process purchases chronologically so a sale always funds a later purchase.
+    val buys =
+        pending
+            .filter {
+              it.direction == RebalanceDirection.CASH_TO_ASSET &&
+                  it.fromInstrument.kind == InstrumentKind.CASH
+            }
+            .sortedBy { it.event.localDate() }
+    buys.forEach { buy ->
+      val buyCash = relayAmount(buy) ?: return@forEach
+      val best =
+          pending
+              .filter {
+                it.direction == RebalanceDirection.ASSET_TO_CASH &&
+                    it.toInstrument.kind == InstrumentKind.CASH &&
+                    it !in consumedSells &&
+                    // Same cash account on both legs of the relay.
+                    it.toInstrument.id == buy.fromInstrument.id &&
+                    // Selling A to buy A again is a round trip, not a relay.
+                    it.fromInstrument.id != buy.toInstrument.id &&
+                    !it.event.localDate().isAfter(buy.event.localDate()) &&
+                    relayAmount(it)?.let { amount -> withinRelayTolerance(amount, buyCash) } == true
+              }
+              // Closest amount wins; on a tie the most recent sale does.
+              .sortedWith(
+                  compareBy<PendingTrade> { (relayAmount(it)!! - buyCash).abs() }
+                      .thenByDescending { it.event.localDate() }
+              )
+              .firstOrNull()
+      if (best != null) {
+        consumedSells += best
+        buyToSell[buy] = best
+        sellToBuy[best] = buy
+      }
+    }
+
+    val records = mutableListOf<RebalanceRecord>()
+    pending.forEach { trade ->
+      val sell = buyToSell[trade]
+      when {
+        sell != null -> {
+          val matched = minOf(relayAmount(sell)!!, relayAmount(trade)!!)
+          records += mergedRecord(data, sell, trade, matched)
+          // The purchase spent more than the sale raised: keep the extra as a plain buy.
+          if (relayAmount(trade)!! > matched) {
+            records += buyRemainderRecord(data, trade, matched)
+          }
+        }
+        sellToBuy.containsKey(trade) -> {
+          val buy = sellToBuy.getValue(trade)
+          val matched = minOf(relayAmount(trade)!!, relayAmount(buy)!!)
+          // The sale raised more than the purchase spent: keep the rest as a plain sell.
+          if (relayAmount(trade)!! > matched) {
+            records += sellRemainderRecord(data, trade, matched)
+          }
+        }
+        else -> records += originalRecord(data, trade)
+      }
+    }
+    return records
+  }
+
+  /** The single ASSET_TO_ASSET record a cash pass-through collapses into, dated on the purchase. */
+  private fun mergedRecord(
+      data: PortfolioData,
+      sell: PendingTrade,
+      buy: PendingTrade,
+      matched: BigDecimal,
+  ): RebalanceRecord {
+    val sellFraction = fractionOf(matched, relayAmount(sell)!!)
+    val buyFraction = fractionOf(matched, relayAmount(buy)!!)
+    return RebalanceRecord(
+        date = buy.event.localDate(),
+        direction = RebalanceDirection.ASSET_TO_ASSET,
+        fromCategoryId = sell.fromInstrument.categoryId,
+        fromCategoryName = categoryName(data, sell.fromInstrument.categoryId),
+        fromInstrumentLabel = instrumentLabel(sell.fromInstrument),
+        toCategoryId = buy.toInstrument.categoryId,
+        toCategoryName = categoryName(data, buy.toInstrument.categoryId),
+        toInstrumentLabel = instrumentLabel(buy.toInstrument),
+        outCny = scaledCny(sell.outNative, sellFraction, sell.outFx),
+        inCny = scaledCny(buy.inNative, buyFraction, buy.inFx),
+        feeLossCny =
+            sell.feeLossCny
+                .multiply(sellFraction)
+                .add(buy.feeLossCny.multiply(buyFraction))
+                .toCnyAmount(),
+    )
+  }
+
+  /** The unmatched part of a sale-into-cash leg, kept as its own ASSET_TO_CASH record. */
+  private fun sellRemainderRecord(
+      data: PortfolioData,
+      sell: PendingTrade,
+      matched: BigDecimal,
+  ): RebalanceRecord {
+    val fraction = fractionOf(relayAmount(sell)!!.subtract(matched), relayAmount(sell)!!)
+    return RebalanceRecord(
+        date = sell.event.localDate(),
+        direction = RebalanceDirection.ASSET_TO_CASH,
+        fromCategoryId = sell.fromInstrument.categoryId,
+        fromCategoryName = categoryName(data, sell.fromInstrument.categoryId),
+        fromInstrumentLabel = instrumentLabel(sell.fromInstrument),
+        toCategoryId = sell.toInstrument.categoryId,
+        toCategoryName = categoryName(data, sell.toInstrument.categoryId),
+        toInstrumentLabel = instrumentLabel(sell.toInstrument),
+        outCny = scaledCny(sell.outNative, fraction, sell.outFx),
+        inCny = scaledCny(sell.inNative, fraction, sell.inFx),
+        feeLossCny = sell.feeLossCny.multiply(fraction).toCnyAmount(),
+    )
+  }
+
+  /** The unmatched part of a buy-from-cash leg, kept as its own CASH_TO_ASSET record. */
+  private fun buyRemainderRecord(
+      data: PortfolioData,
+      buy: PendingTrade,
+      matched: BigDecimal,
+  ): RebalanceRecord {
+    val fraction = fractionOf(relayAmount(buy)!!.subtract(matched), relayAmount(buy)!!)
+    return RebalanceRecord(
+        date = buy.event.localDate(),
+        direction = RebalanceDirection.CASH_TO_ASSET,
+        fromCategoryId = buy.fromInstrument.categoryId,
+        fromCategoryName = categoryName(data, buy.fromInstrument.categoryId),
+        fromInstrumentLabel = instrumentLabel(buy.fromInstrument),
+        toCategoryId = buy.toInstrument.categoryId,
+        toCategoryName = categoryName(data, buy.toInstrument.categoryId),
+        toInstrumentLabel = instrumentLabel(buy.toInstrument),
+        outCny = scaledCny(buy.outNative, fraction, buy.outFx),
+        inCny = scaledCny(buy.inNative, fraction, buy.inFx),
+        feeLossCny = buy.feeLossCny.multiply(fraction).toCnyAmount(),
+    )
+  }
+
+  /** A pending trade that took part in no relay keeps its own record. */
+  private fun originalRecord(data: PortfolioData, trade: PendingTrade): RebalanceRecord =
+      RebalanceRecord(
+          date = trade.event.localDate(),
+          direction = trade.direction,
+          fromCategoryId = trade.fromInstrument.categoryId,
+          fromCategoryName = categoryName(data, trade.fromInstrument.categoryId),
+          fromInstrumentLabel = instrumentLabel(trade.fromInstrument),
+          toCategoryId = trade.toInstrument.categoryId,
+          toCategoryName = categoryName(data, trade.toInstrument.categoryId),
+          toInstrumentLabel = instrumentLabel(trade.toInstrument),
+          outCny = scaledCny(trade.outNative, BigDecimal.ONE, trade.outFx),
+          inCny = scaledCny(trade.inNative, BigDecimal.ONE, trade.inFx),
+          feeLossCny = trade.feeLossCny,
+      )
+
+  /** Native value × fraction × FX, rounded; null when the leg or its FX is missing. */
+  private fun scaledCny(native: BigDecimal?, fraction: BigDecimal, fx: BigDecimal?): BigDecimal? =
+      native?.let { value ->
+        fx?.let { value.multiply(fraction).multiply(it).toCnyAmount() }
+      }
+
+  /**
+   * Portion of one leg's cash amount; a zero whole stays a whole so zero-amount legs pass through.
+   */
+  private fun fractionOf(part: BigDecimal, whole: BigDecimal): BigDecimal =
+      if (whole.signum() == 0) {
+        BigDecimal.ONE
+      } else {
+        part.divide(whole, FRACTION_SCALE, RoundingMode.HALF_UP)
+      }
+
+  /** The cash amount one relay leg moves; null when the cash leg has no amount. */
+  private fun relayAmount(trade: PendingTrade): BigDecimal? =
+      if (trade.direction == RebalanceDirection.ASSET_TO_CASH) trade.inNative else trade.outNative
+
+  /** True when two relay cash amounts are close enough to count as the same money. */
+  private fun withinRelayTolerance(first: BigDecimal, second: BigDecimal): Boolean {
+    val diff = first.subtract(second).abs()
+    val larger = if (first >= second) first else second
+    return diff <= larger.multiply(RELAY_AMOUNT_TOLERANCE)
   }
 
   private fun monthlyActivity(

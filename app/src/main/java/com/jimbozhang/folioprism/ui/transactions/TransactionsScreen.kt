@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jimbozhang.folioprism.domain.calc.TransferDisplay
 import com.jimbozhang.folioprism.domain.calc.eventComparator
 import com.jimbozhang.folioprism.domain.calc.localDate
 import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
@@ -440,7 +441,7 @@ private fun EventRow(
     Spacer(modifier = Modifier.width(10.dp))
     Column(modifier = Modifier.weight(1f)) {
       Text(
-          text = eventTypeLabel(event),
+          text = eventDisplayName(data, event),
           style = MaterialTheme.typography.bodyMedium,
           color = FolioInk,
           maxLines = 1,
@@ -520,13 +521,30 @@ internal fun eventTypeLabel(event: Event): String =
       is AdjustmentEvent -> "调整"
     }
 
+/**
+ * The label the list row shows. Transfers read by what they do to the portfolio (buy, sell,
+ * rebalance, ...); the detail dialog keeps the plain event type.
+ */
+internal fun eventDisplayName(data: PortfolioData, event: Event): String =
+    when (event) {
+      is TransferEvent -> TransferDisplay.label(data, event)
+      else -> eventTypeLabel(event)
+    }
+
 private fun eventSubtitle(
     data: PortfolioData,
     categoryNames: Map<String, String>,
     event: Event,
 ): String =
     when (event) {
-      is TransferEvent -> "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
+      is TransferEvent ->
+          when (TransferDisplay.label(data, event)) {
+            // Buys and sells name only the side that matters; the cash account stays out of the
+            // list.
+            TransferDisplay.BUY -> shortPosition(data, event.to)
+            TransferDisplay.SELL -> shortPosition(data, event.from)
+            else -> "${shortPosition(data, event.from)} → ${shortPosition(data, event.to)}"
+          }
 
       is IncomeEvent -> {
         val source = event.source?.let { shortPosition(data, it) } ?: "外部"

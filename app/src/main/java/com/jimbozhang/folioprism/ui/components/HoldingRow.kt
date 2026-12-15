@@ -65,19 +65,14 @@ fun HoldingRow(
         formatNative(nativeValue, instrument.currency)
       }
 
-  // Cash and gold rows lead with the institution; other kinds lead with the instrument.
-  val isGold = Valuation.isGold(instrument)
-  val titleText = if (isCash || isGold) institutionName else "${instrument.code} ${instrument.name}"
+  // Every row leads with the instrument; the institution always sits in the detail line.
+  val titleText = "${instrument.code} ${instrument.name}"
   val detailText =
-      when {
-        isCash ->
-            "${instrument.code} ${instrument.name} ${formatCashNumber(quantity)} ${instrument.unit}"
-        isGold ->
-            "${instrument.code} ${instrument.name} ${formatQuantity(quantity)} ${instrument.unit}" +
-                (price?.let { " × " + formatNative(it, instrument.currency) } ?: "")
-        else ->
-            "$institutionName · ${formatQuantity(quantity)} ${instrument.unit}" +
-                (price?.let { " × " + formatNative(it, instrument.currency) } ?: "")
+      if (isCash) {
+        "$institutionName · ${formatCashNumber(quantity)} ${instrument.unit}"
+      } else {
+        "$institutionName · ${formatQuantity(quantity)} ${instrument.unit}" +
+            (price?.let { " × " + formatNative(it, instrument.currency) } ?: "")
       }
 
   Column(modifier = Modifier.padding(vertical = 9.dp)) {

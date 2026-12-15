@@ -1,5 +1,7 @@
 package com.jimbozhang.folioprism.domain.calc
 
+import com.jimbozhang.folioprism.domain.model.Category
+import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.PortfolioData
@@ -114,7 +116,7 @@ object TransferSuggestion {
         snapshot.categories.firstOrNull { it.category.id == fromCategory.id }?.valueCny
             ?: BigDecimal.ZERO
 
-    val p = SnapshotCalculator.fraction(fromCategory.targetPct)
+    val p = targetShareOf(fromCategory, data)
     val sourceIsDividend = fromCategory.specialRule == "dividend"
     val toIsDividend = toCategory?.specialRule == "dividend"
     val base = if (sourceIsDividend) totalValue else portfolioValue
@@ -189,7 +191,7 @@ object TransferSuggestion {
         snapshot.categories.firstOrNull { it.category.id == toCategory.id }?.valueCny
             ?: BigDecimal.ZERO
 
-    val p = SnapshotCalculator.fraction(toCategory.targetPct)
+    val p = targetShareOf(toCategory, data)
     val toIsDividend = toCategory.specialRule == "dividend"
     val fromIsDividend = fromCategory.specialRule == "dividend"
     val base = if (toIsDividend) totalValue else portfolioValue
@@ -286,6 +288,14 @@ object TransferSuggestion {
         instrumentChanged -> suggested ?: ""
         current.isBlank() && suggested != null -> suggested
         else -> current
+      }
+
+  /** Effective target fraction: cash is derived from the other categories, not stored. */
+  private fun targetShareOf(category: Category, data: PortfolioData): BigDecimal =
+      if (category.id == CategoryIds.CASH) {
+        SnapshotCalculator.derivedCashTargetShare(data.settings.categories)
+      } else {
+        SnapshotCalculator.fraction(category.targetPct)
       }
 
   private fun fxRate(currency: String, quotes: QuoteSnapshot): BigDecimal? =

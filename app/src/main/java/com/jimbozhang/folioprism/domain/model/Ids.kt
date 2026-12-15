@@ -11,3 +11,21 @@ object CategoryIds {
   /** Id used when the app creates the built-in satellite category on demand. */
   const val SATELLITE = "cat_satellite"
 }
+
+/**
+ * Id convention for instruments: `ins_` plus the code lowercased, with non-alphanumeric characters
+ * replaced by `_`. Returns null when the code is blank or the candidate id is already taken;
+ * callers then fall back to a random UUID so collisions never silently merge two instruments.
+ */
+fun suggestedInstrumentId(code: String, existingIds: Set<String>): String? {
+  val slug =
+      code
+          .trim()
+          .lowercase()
+          .map { if (it.isLetterOrDigit()) it else '_' }
+          .joinToString("")
+          .trim('_')
+  if (slug.isEmpty()) return null
+  val candidate = "ins_$slug"
+  return if (candidate in existingIds) null else candidate
+}

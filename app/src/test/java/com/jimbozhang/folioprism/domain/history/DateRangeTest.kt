@@ -91,6 +91,28 @@ class DateRangeTest {
   }
 
   @Test
+  fun clampStartPullsStartUpToEarliest() {
+    val range = DateRange(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 6, 30))
+    assertEquals(
+        DateRange(LocalDate.of(2026, 3, 15), LocalDate.of(2026, 6, 30)),
+        range.clampStart(LocalDate.of(2026, 3, 15)),
+    )
+    // A start at or after the earliest stays untouched; null means no constraint.
+    assertEquals(range, range.clampStart(null))
+    assertEquals(range, range.clampStart(LocalDate.of(2026, 1, 1)))
+    assertEquals(range, range.clampStart(LocalDate.of(2025, 12, 1)))
+  }
+
+  @Test
+  fun clampStartCollapsesRangeBeforeEarliest() {
+    val range = DateRange(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 2, 28))
+    assertEquals(
+        DateRange(LocalDate.of(2025, 2, 28), LocalDate.of(2025, 2, 28)),
+        range.clampStart(LocalDate.of(2025, 6, 1)),
+    )
+  }
+
+  @Test
   fun labelUsesPlainNumbers() {
     val range = DateRange(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 11, 12))
     assertEquals("2026.1.1 ~ 2026.11.12", range.label())

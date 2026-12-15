@@ -197,7 +197,7 @@ fun DateRangePickerDialog(
   var editingStart by remember { mutableStateOf<Boolean?>(null) }
   val activePreset =
       RangePreset.entries.firstOrNull { preset ->
-        val range = DateRange.preset(preset, today, earliest)
+        val range = DateRange.preset(preset, today, earliest).clampStart(earliest)
         range.from == from && range.to == to
       }
 
@@ -218,14 +218,14 @@ fun DateRangePickerDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           RangePreset.entries.forEach { preset ->
-            val presetRange = DateRange.preset(preset, today, earliest)
-            FolioFilterChip(
+            val presetRange = DateRange.preset(preset, today, earliest).clampStart(earliest)
+            FolioModeChip(
+                label = preset.label,
                 selected = activePreset == preset,
                 onClick = {
                   from = presetRange.from
                   to = presetRange.to
                 },
-                label = preset.label,
             )
           }
         }
@@ -261,11 +261,13 @@ fun DateRangePickerDialog(
     }
   }
 
+  // Manual picks share the presets' floor: nothing before the earliest day.
+  val minDate = listOfNotNull(today.minusYears(10), earliest).max()
   val editingDate = editingStart
   if (editingDate != null) {
     SingleDatePickerDialog(
         initial = if (editingDate) from else to,
-        minDate = today.minusYears(10),
+        minDate = minDate,
         maxDate = today,
         onDismiss = { editingStart = null },
         onSelected = { picked ->
