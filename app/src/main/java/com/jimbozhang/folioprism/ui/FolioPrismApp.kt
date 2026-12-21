@@ -165,6 +165,7 @@ private fun MainScaffold(
             historyState = historyState,
             onLoadHistory = onLoadHistory,
             onRefresh = onRefresh,
+            onUpdateData = onUpdateData,
         )
       }
       composable("transactions") {
@@ -216,6 +217,7 @@ private fun ChartsRoute(
     historyState: HistoryUiState,
     onLoadHistory: (java.time.LocalDate, java.time.LocalDate) -> Unit,
     onRefresh: () -> Unit,
+    onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
 ) {
   PullToRefreshBox(
       isRefreshing = isRefreshing,
@@ -227,6 +229,14 @@ private fun ChartsRoute(
         quotes = quotes,
         historyState = historyState,
         onLoadHistory = onLoadHistory,
+        onSetMergeRelays = { enabled ->
+          onUpdateData {
+            it.copy(
+                settings =
+                    it.settings.copy(charts = it.settings.charts.copy(mergeCashRelays = enabled))
+            )
+          }
+        },
         contentPadding = PaddingValues(0.dp),
     )
   }

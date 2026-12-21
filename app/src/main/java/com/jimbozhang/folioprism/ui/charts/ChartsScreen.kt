@@ -122,6 +122,7 @@ import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.HistoryUiState
 import com.jimbozhang.folioprism.ui.components.DateRangePickerDialog
 import com.jimbozhang.folioprism.ui.components.FolioModeChip
+import com.jimbozhang.folioprism.ui.components.FolioSwitch
 import com.jimbozhang.folioprism.ui.components.HoldingRow
 import com.jimbozhang.folioprism.ui.components.RangeArrowButton
 import com.jimbozhang.folioprism.ui.components.formatCashCny
@@ -244,6 +245,7 @@ fun ChartsScreen(
     quotes: QuoteSnapshot,
     historyState: HistoryUiState,
     onLoadHistory: (LocalDate, LocalDate) -> Unit,
+    onSetMergeRelays: (Boolean) -> Unit,
     contentPadding: PaddingValues,
 ) {
   val positions = remember(data) { EventReplay.replay(data.events) }
@@ -492,6 +494,7 @@ fun ChartsScreen(
                 stats = rebalanceStats,
                 range = range,
                 mergeRelays = data.settings.charts.mergeCashRelays,
+                onSetMergeRelays = onSetMergeRelays,
             )
 
         ChartType.DIVIDENDS ->
@@ -1468,9 +1471,11 @@ private fun LazyListScope.rebalanceContent(
     stats: RebalanceStats,
     range: DateRange,
     mergeRelays: Boolean,
+    onSetMergeRelays: (Boolean) -> Unit,
 ) {
   if (stats.count == 0) {
     item { EmptyBlock("所选区间内没有调仓（不同标的之间的转账）。") }
+    item { RebalanceMergeToggle(mergeRelays = mergeRelays, onSetMergeRelays = onSetMergeRelays) }
     item { RebalanceFootnote(stats, mergeRelays) }
     return
   }
@@ -1504,7 +1509,31 @@ private fun LazyListScope.rebalanceContent(
   if (stats.topPairs.isNotEmpty()) {
     item { RebalancePairsBlock(pairs = stats.topPairs, range = range, records = stats.records) }
   }
+  item { RebalanceMergeToggle(mergeRelays = mergeRelays, onSetMergeRelays = onSetMergeRelays) }
   item { RebalanceFootnote(stats, mergeRelays) }
+}
+
+/**
+ * The smart-merge toggle for rebalance stats, moved here from the settings page and placed at the
+ * bottom of the page, just above the scope footnote that spells out the rule. Kept as a settings-
+ * style card with an enable/disable switch, since it toggles a data rule rather than a display
+ * mode.
+ */
+@Composable
+private fun RebalanceMergeToggle(mergeRelays: Boolean, onSetMergeRelays: (Boolean) -> Unit) {
+  WhiteBlock {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+          text = "调仓智能合并",
+          style = MaterialTheme.typography.bodyMedium,
+          modifier = Modifier.weight(1f),
+      )
+      FolioSwitch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
+    }
+  }
 }
 
 @Composable
@@ -1517,7 +1546,7 @@ private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
   val text = buildString {
     append("口径：只统计不同标的之间的转账，同一天多笔计 1 个调仓日")
     if (mergeRelays) {
-      append("；先卖出再经现金买入其他标的、金额相近的合并为一笔调仓")
+      append("；先卖出再经现金买入其他标的、金额相近时记为一笔调仓")
     }
     if (excluded.isNotEmpty()) {
       append("；${excluded.joinToString("、")}未计入")

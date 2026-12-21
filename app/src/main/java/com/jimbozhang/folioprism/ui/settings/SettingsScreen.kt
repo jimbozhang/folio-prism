@@ -19,13 +19,14 @@ import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -152,11 +153,18 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          Button(
+          // Deliberately quiet: a plain text button instead of a filled one, so the
+          // destructive-looking action does not dominate the card.
+          TextButton(
               onClick = onForceRefresh,
               enabled = !isRefreshing,
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+              colors = ButtonDefaults.textButtonColors(contentColor = FolioGold),
           ) {
-            Text(if (isRefreshing) "刷新中…" else "刷新")
+            Text(
+                text = if (isRefreshing) "刷新中…" else "刷新",
+                style = MaterialTheme.typography.bodySmall,
+            )
           }
         }
       }
@@ -169,7 +177,6 @@ fun SettingsScreen(
           }
       ChartsSettingsCard(
           defaultFrom = defaultFrom,
-          mergeRelays = data.settings.charts.mergeCashRelays,
           onSetDefaultFrom = { date ->
             onUpdateData {
               it.copy(
@@ -177,14 +184,6 @@ fun SettingsScreen(
                       it.settings.copy(
                           charts = it.settings.charts.copy(defaultFrom = date?.toString())
                       )
-              )
-            }
-          },
-          onSetMergeRelays = { enabled ->
-            onUpdateData {
-              it.copy(
-                  settings =
-                      it.settings.copy(charts = it.settings.charts.copy(mergeCashRelays = enabled))
               )
             }
           },
@@ -245,16 +244,11 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
   }
 }
 
-/**
- * Chart display preferences: the default start date (clearable back to the built-in defaults) and
- * the toggle for collapsing cash pass-through legs in rebalance stats.
- */
+/** Chart display preferences: the default start date, clearable back to the built-in defaults. */
 @Composable
 private fun ChartsSettingsCard(
     defaultFrom: LocalDate?,
     onSetDefaultFrom: (LocalDate?) -> Unit,
-    mergeRelays: Boolean,
-    onSetMergeRelays: (Boolean) -> Unit,
 ) {
   var showPicker by remember { mutableStateOf(false) }
   val today = LocalDate.now()
@@ -290,21 +284,6 @@ private fun ChartsSettingsCard(
           modifier =
               Modifier.clickable(onClick = { onSetDefaultFrom(null) }).padding(vertical = 6.dp),
       )
-    }
-    HorizontalDivider(color = FolioDivider)
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Column(modifier = Modifier.weight(1f)) {
-        Text(text = "调仓智能合并", style = MaterialTheme.typography.bodyMedium)
-        Text(
-            text = "先卖出再经现金买入其他标的、金额相近时记为一笔调仓",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      FolioSwitch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
     }
   }
   if (showPicker) {

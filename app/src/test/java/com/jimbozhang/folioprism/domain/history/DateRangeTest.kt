@@ -28,6 +28,15 @@ class DateRangeTest {
   }
 
   @Test
+  fun lastSevenDaysCoversTodayAndSixBefore() {
+    assertEquals(
+        DateRange(LocalDate.of(2026, 11, 6), today),
+        DateRange.preset(RangePreset.LAST_7_DAYS, today, earliest = null),
+    )
+    assertEquals(7, DateRange.preset(RangePreset.LAST_7_DAYS, today, earliest = null).days)
+  }
+
+  @Test
   fun monthToDateStartsOnFirstDayOfMonth() {
     assertEquals(
         DateRange(LocalDate.of(2026, 11, 1), today),

@@ -56,6 +56,7 @@ data class DateRange(val from: LocalDate, val to: LocalDate) {
     fun preset(preset: RangePreset, today: LocalDate, earliest: LocalDate?): DateRange {
       val from =
           when (preset) {
+            RangePreset.LAST_7_DAYS -> today.minusDays(6)
             RangePreset.MONTH_TO_DATE -> today.withDayOfMonth(1)
             RangePreset.ONE_MONTH -> today.minusMonths(1)
             RangePreset.THREE_MONTHS -> today.minusMonths(3)
@@ -75,6 +76,7 @@ data class DateRange(val from: LocalDate, val to: LocalDate) {
 }
 
 enum class RangePreset(val label: String) {
+  LAST_7_DAYS("近 7 天"),
   MONTH_TO_DATE("月初至今"),
   ONE_MONTH("近 1 月"),
   THREE_MONTHS("近 3 月"),
