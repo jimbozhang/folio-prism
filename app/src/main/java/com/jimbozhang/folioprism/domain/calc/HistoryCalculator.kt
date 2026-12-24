@@ -231,7 +231,10 @@ object HistoryCalculator {
 
         is IncomeEvent -> {
           val sourceCategory = event.source?.let { data.instrument(it.instrumentId)?.categoryId }
-          val destinationCategory = data.instrument(event.destination.instrumentId)?.categoryId
+          val destination = event.destination
+          val destinationCategory = destination?.let {
+            data.instrument(it.instrumentId)?.categoryId
+          }
           val amountCny =
               fx(event.currency, provider)?.let { event.amount.multiply(it).toCnyAmount() }
           if (amountCny != null) {
@@ -249,11 +252,17 @@ object HistoryCalculator {
             // instrument, so no flow is recorded — mirroring the
             // category level, which only records cross-category
             // flows and lets source-less income land in P&L.
-            if (source != null) {
-              add(instFlows, event.destination.instrumentId, amountCny)
-              addDailyPosition(date, event.destination, amountCny)
-              addPositionInflow(date, event.destination, amountCny)
-              if (isDividend) addDailyDividendPosition(date, event.destination, amountCny)
+            // A null destination means the income was withdrawn
+            // immediately to an external account: the money never
+            // entered the portfolio, so nothing is recorded on the
+            // destination side (the source-side deduction above
+            // keeps category P&L identical to the old two-event
+            // representation).
+            if (source != null && destination != null) {
+              add(instFlows, destination.instrumentId, amountCny)
+              addDailyPosition(date, destination, amountCny)
+              addPositionInflow(date, destination, amountCny)
+              if (isDividend) addDailyDividendPosition(date, destination, amountCny)
             }
             if (
                 sourceCategory != null &&
@@ -269,6 +278,16 @@ object HistoryCalculator {
                 addDaily(dailyDividend, date, sourceCategory, amountCny.negate())
                 addDaily(dailyDividend, date, destinationCategory, amountCny)
               }
+            }
+            // Immediately withdrawn income (destination == null): the money
+            // never entered the portfolio, so there is no destination side.
+            // Book the source category's outflow anyway so the category P&L
+            // keeps the dividend gain (P&L = MV change - flows), matching the
+            // source leg of the old two-event representation.
+            if (destination == null && source != null && sourceCategory != null) {
+              add(flows, sourceCategory, amountCny.negate())
+              addDaily(dailyInternal, date, sourceCategory, amountCny.negate())
+              if (isDividend) addDaily(dailyDividend, date, sourceCategory, amountCny.negate())
             }
           }
         }

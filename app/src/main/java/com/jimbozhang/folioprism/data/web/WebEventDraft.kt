@@ -249,11 +249,6 @@ object WebEventBuilder {
       draft: WebEventDraft,
       initial: Event?,
   ): List<Event> {
-    val destinationInstitutionId = draft.incomeInstitutionId ?: error("请选择入账机构")
-    val destinationInstrument = requireInstrument(data, draft.incomeInstrumentId, "入账账户")
-    if (destinationInstrument.kind != InstrumentKind.CASH) {
-      error("入账账户必须是现金标的")
-    }
     val source =
         if (draft.incomeHasSource) {
           val sourceInstitutionId = draft.sourceInstitutionId ?: error("请选择来源机构")
@@ -265,37 +260,43 @@ object WebEventBuilder {
     if (draft.incomeKind == "dividend" && source == null) {
       error("分红必须选择来源持仓")
     }
+    if (draft.immediateWithdrawal && draft.incomeKind != "dividend") {
+      error("利息不支持立即转出")
+    }
     val amount = positive(draft.incomeAmount, "金额")
     val incomeId = if (initial is IncomeEvent) initial.id else UUID.randomUUID().toString()
-    val externalId = if (draft.immediateWithdrawal) UUID.randomUUID().toString() else null
-    val income =
+    val currency: String
+    val destination: PositionRef?
+    if (draft.immediateWithdrawal) {
+      // Immediately withdrawn income is one record with no destination:
+      // the money never enters the portfolio. Only dividends can be
+      // withdrawn, and dividends always carry a source, so the currency
+      // follows the source instrument.
+      destination = null
+      currency = source?.let { data.instrument(it.instrumentId)?.currency } ?: "CNY"
+    } else {
+      val destinationInstitutionId = draft.incomeInstitutionId ?: error("请选择入账机构")
+      val destinationInstrument = requireInstrument(data, draft.incomeInstrumentId, "入账账户")
+      if (destinationInstrument.kind != InstrumentKind.CASH) {
+        error("入账账户必须是现金标的")
+      }
+      destination = PositionRef(destinationInstitutionId, destinationInstrument.id)
+      currency = destinationInstrument.currency
+    }
+    return listOf(
         IncomeEvent(
             id = incomeId,
             date = draft.date,
             note = draft.note,
             kind = if (draft.incomeKind == "dividend") IncomeKind.DIVIDEND else IncomeKind.INTEREST,
             source = source,
-            destination = PositionRef(destinationInstitutionId, destinationInstrument.id),
+            destination = destination,
             amount = amount,
-            currency = destinationInstrument.currency,
+            currency = currency,
             immediateExternalWithdrawal = draft.immediateWithdrawal,
             externalAccountLabel = draft.externalLabel.takeIf { it.isNotBlank() },
-            linkedEventId = externalId,
         )
-    val external = externalId?.let {
-      ExternalEvent(
-          id = it,
-          date = draft.date,
-          note = "收益转出",
-          direction = ExternalDirection.OUT,
-          classification = ExternalClassification.CONSUMPTION,
-          position = PositionRef(destinationInstitutionId, destinationInstrument.id),
-          amount = amount,
-          currency = destinationInstrument.currency,
-          counterpartyLabel = draft.externalLabel.takeIf { it.isNotBlank() },
-      )
-    }
-    return listOfNotNull(income, external)
+    )
   }
 
   private fun buildExternal(

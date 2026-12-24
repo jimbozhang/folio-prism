@@ -308,7 +308,7 @@ class HistoricalPriceService(
           add(feePosition, feeAmount.negate())
         }
       }
-      is IncomeEvent -> add(event.destination, event.amount)
+      is IncomeEvent -> event.destination?.let { add(it, event.amount) }
       is ExpenseEvent -> event.position?.let { add(it, event.amount.negate()) }
       is ExternalEvent ->
           add(

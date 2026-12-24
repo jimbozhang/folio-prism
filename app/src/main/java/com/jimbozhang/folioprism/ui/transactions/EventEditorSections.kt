@@ -774,13 +774,21 @@ internal fun IncomeSection(
     onPick: (PickerTarget) -> Unit,
 ) {
   val destination = form.incomeInstrumentId?.let { data.instrument(it) }
-  val category = destination?.currency ?: "CNY"
+  val source = form.sourceInstrumentId?.let { data.instrument(it) }
+  // Withdrawn dividends have no destination account; their currency follows
+  // the source instrument (dividends always carry one).
+  val currency =
+      if (form.immediateWithdrawal) source?.currency ?: "CNY" else destination?.currency ?: "CNY"
 
   FormRow(icon = Icons.Outlined.Category, iconTint = FolioGreen, label = "类型") {
     InlineDropdown(
         selectedId = form.incomeKind,
         options = listOf("dividend" to "分红", "interest" to "利息"),
-        onSelected = { form.incomeKind = it },
+        onSelected = {
+          form.incomeKind = it
+          // Immediate withdrawal only applies to dividends.
+          if (it != "dividend") form.immediateWithdrawal = false
+        },
     )
   }
   FormDivider()
@@ -809,31 +817,36 @@ internal fun IncomeSection(
       PositionValue(data, form.sourceInstitutionId, form.sourceInstrumentId)
     }
   }
-  FormDivider()
-  FormRow(
-      icon = Icons.Outlined.AccountBalanceWallet,
-      iconTint = FolioGold,
-      label = "入账",
-      onClick = { onPick(PickerTarget.INCOME_DESTINATION) },
-      showChevron = true,
-  ) {
-    PositionValue(data, form.incomeInstitutionId, form.incomeInstrumentId)
+  if (!form.immediateWithdrawal) {
+    FormDivider()
+    FormRow(
+        icon = Icons.Outlined.AccountBalanceWallet,
+        iconTint = FolioGold,
+        label = "入账",
+        onClick = { onPick(PickerTarget.INCOME_DESTINATION) },
+        showChevron = true,
+    ) {
+      PositionValue(data, form.incomeInstitutionId, form.incomeInstrumentId)
+    }
   }
   FormDivider()
   AmountHero(
       label = if (form.incomeKind == "dividend") "分红金额" else "利息金额",
-      unit = category,
+      unit = currency,
       value = form.incomeAmount,
       onValueChange = { form.incomeAmount = it },
   )
-  FormDivider()
-  ToggleRow(
-      icon = Icons.Outlined.SwapHoriz,
-      iconTint = FolioBlue,
-      text = "立即转出到外部消费账户",
-      checked = form.immediateWithdrawal,
-      onCheckedChange = { form.immediateWithdrawal = it },
-  )
+  // The withdrawal option is dividend-only; interest stays in the portfolio.
+  if (form.incomeKind == "dividend") {
+    FormDivider()
+    ToggleRow(
+        icon = Icons.Outlined.SwapHoriz,
+        iconTint = FolioBlue,
+        text = "立即转出到外部消费账户",
+        checked = form.immediateWithdrawal,
+        onCheckedChange = { form.immediateWithdrawal = it },
+    )
+  }
   if (form.immediateWithdrawal) {
     FormDivider()
     FormRow(icon = Icons.Outlined.EditNote, iconTint = FolioPurple, label = "外部") {

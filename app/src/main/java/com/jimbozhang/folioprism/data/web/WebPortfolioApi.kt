@@ -10,7 +10,6 @@ import com.jimbozhang.folioprism.domain.history.PriceHistoryData
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.TransferEvent
@@ -352,7 +351,6 @@ class WebPortfolioApi(
               .filter { it.linkedTransferId == event.id }
               .forEach { ids += it.id }
 
-      is IncomeEvent -> event.linkedEventId?.let { ids += it }
       else -> Unit
     }
     return ids

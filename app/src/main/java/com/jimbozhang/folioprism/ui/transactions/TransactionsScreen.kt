@@ -554,8 +554,9 @@ private fun eventSubtitle(
 
       is IncomeEvent -> {
         val source = event.source?.let { shortPosition(data, it) } ?: "外部"
-        val path = "$source → ${shortPosition(data, event.destination)}"
-        if (event.immediateExternalWithdrawal) "$path · 已转出" else path
+        val destination = event.destination?.let { shortPosition(data, it) }
+        if (event.immediateExternalWithdrawal) "$source · 已转出"
+        else if (destination != null) "$source → $destination" else source
       }
 
       is ExternalEvent -> shortPosition(data, event.position)
@@ -703,7 +704,6 @@ internal fun linkedIdsToRemove(data: PortfolioData, event: Event): Set<String> {
             .filter { it.linkedTransferId == event.id }
             .forEach { ids += it.id }
 
-    is IncomeEvent -> event.linkedEventId?.let { ids += it }
     else -> Unit
   }
   return ids

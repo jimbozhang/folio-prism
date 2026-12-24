@@ -482,6 +482,37 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun withdrawnDividendIsSourceSideOnly() {
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = null,
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+                immediateExternalWithdrawal = true,
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+    val fund = result.instrumentPnl.first { it.instrumentId == FUND }
+    val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
+    val cashCategory = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
+    val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
+
+    // The money never entered the portfolio: only the source-side deduction
+    // is recorded, so fund and growth-category P&L match the credited form
+    // while cash stays untouched and no destination legs appear.
+    assertDecimal("120", fund.pnlCny)
+    assertDecimal("120", growth.pnlCny)
+    assertDecimal("0", cashCategory.pnlCny)
+    assertDecimal("-100", day.positionFlows[PositionKey(INST_A, FUND)])
+    assertTrue(day.positionFlows[PositionKey(INST_A, CASH_CNY)] == null)
+    assertDecimal("-100", day.dividendByPosition[PositionKey(INST_A, FUND)])
+    assertTrue(day.dividendByPosition[PositionKey(INST_A, CASH_CNY)] == null)
+  }
+
+  @Test
   fun crossCategoryDividendRecordsDividendLegs() {
     val events =
         baseEvents() +

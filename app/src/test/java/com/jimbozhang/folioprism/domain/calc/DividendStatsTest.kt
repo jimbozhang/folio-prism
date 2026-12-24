@@ -52,7 +52,6 @@ class DividendStatsTest {
       source: PositionRef? = ref(INST_A, FUND),
       destination: PositionRef = ref(INST_A, CASH_CNY),
       withdrawn: Boolean = false,
-      linkedEventId: String? = null,
   ): IncomeEvent =
       IncomeEvent(
           kind = IncomeKind.DIVIDEND,
@@ -62,7 +61,6 @@ class DividendStatsTest {
           date = date,
           source = source,
           immediateExternalWithdrawal = withdrawn,
-          linkedEventId = linkedEventId,
       )
 
   private fun interest(amount: String, date: String = "2026-01-10T00:00:00+08:00"): IncomeEvent =
@@ -171,7 +169,7 @@ class DividendStatsTest {
                 listOf(
                     dividend("100"),
                     dividend("50", withdrawn = true),
-                    dividend("25", linkedEventId = "evt_out"),
+                    dividend("25", withdrawn = true),
                 )
             ),
             fx,

@@ -169,7 +169,9 @@ internal class EventForm(initial: Event?, data: PortfolioData) {
   var incomeInstitutionId by mutableStateOf<String?>(null)
   var incomeInstrumentId by mutableStateOf<String?>(null)
   var incomeAmount by mutableStateOf("")
-  var immediateWithdrawal by mutableStateOf(false)
+  // New income entries default to immediate withdrawal (dividend-only
+  // option); editing an existing event overwrites this from the event.
+  var immediateWithdrawal by mutableStateOf(true)
   var externalLabel by mutableStateOf("")
 
   var externalDirection by mutableStateOf("out")
@@ -219,8 +221,8 @@ internal class EventForm(initial: Event?, data: PortfolioData) {
         incomeHasSource = initial.source != null
         sourceInstitutionId = initial.source?.institutionId
         sourceInstrumentId = initial.source?.instrumentId
-        incomeInstitutionId = initial.destination.institutionId
-        incomeInstrumentId = initial.destination.instrumentId
+        incomeInstitutionId = initial.destination?.institutionId
+        incomeInstrumentId = initial.destination?.instrumentId
         incomeAmount = initial.amount.toPlainString()
         immediateWithdrawal = initial.immediateExternalWithdrawal
         externalLabel = initial.externalAccountLabel ?: ""
@@ -930,11 +932,6 @@ internal fun buildEvents(
     }
 
     "income" -> {
-      val destinationInstitutionId = form.incomeInstitutionId ?: error("请选择入账机构")
-      val destinationInstrument = requireInstrument(data, form.incomeInstrumentId, "入账账户")
-      if (destinationInstrument.kind != InstrumentKind.CASH) {
-        error("入账账户必须是现金标的")
-      }
       val source =
           if (form.incomeHasSource) {
             val sourceInstitutionId = form.sourceInstitutionId ?: error("请选择来源机构")
@@ -948,8 +945,24 @@ internal fun buildEvents(
       }
       val amount = positive(form.incomeAmount, "金额")
       val incomeId = if (initial is IncomeEvent) initial.id else UUID.randomUUID().toString()
-      val externalId = if (form.immediateWithdrawal) UUID.randomUUID().toString() else null
-      val income =
+      val currency: String
+      val destination: PositionRef?
+      if (form.immediateWithdrawal) {
+        // Immediately withdrawn income is one record with no destination:
+        // the money never enters the portfolio. Currency follows the source
+        // instrument; source-less interest falls back to CNY.
+        destination = null
+        currency = source?.let { data.instrument(it.instrumentId)?.currency } ?: "CNY"
+      } else {
+        val destinationInstitutionId = form.incomeInstitutionId ?: error("请选择入账机构")
+        val destinationInstrument = requireInstrument(data, form.incomeInstrumentId, "入账账户")
+        if (destinationInstrument.kind != InstrumentKind.CASH) {
+          error("入账账户必须是现金标的")
+        }
+        destination = PositionRef(destinationInstitutionId, destinationInstrument.id)
+        currency = destinationInstrument.currency
+      }
+      listOf(
           IncomeEvent(
               id = incomeId,
               date = form.date,
@@ -957,27 +970,13 @@ internal fun buildEvents(
               kind =
                   if (form.incomeKind == "dividend") IncomeKind.DIVIDEND else IncomeKind.INTEREST,
               source = source,
-              destination = PositionRef(destinationInstitutionId, destinationInstrument.id),
+              destination = destination,
               amount = amount,
-              currency = destinationInstrument.currency,
+              currency = currency,
               immediateExternalWithdrawal = form.immediateWithdrawal,
               externalAccountLabel = form.externalLabel.takeIf { it.isNotBlank() },
-              linkedEventId = externalId,
           )
-      val external = externalId?.let {
-        ExternalEvent(
-            id = it,
-            date = form.date,
-            note = "收益转出",
-            direction = ExternalDirection.OUT,
-            classification = ExternalClassification.CONSUMPTION,
-            position = PositionRef(destinationInstitutionId, destinationInstrument.id),
-            amount = amount,
-            currency = destinationInstrument.currency,
-            counterpartyLabel = form.externalLabel.takeIf { it.isNotBlank() },
-        )
-      }
-      listOfNotNull(income, external)
+      )
     }
 
     "external" -> {

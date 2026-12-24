@@ -194,24 +194,27 @@ class WebPortfolioApiTest {
   }
 
   @Test
-  fun deleteIncomeRemovesLinkedExternal() {
+  fun withdrawnIncomeIsStoredAsSingleRecord() {
     val env = environment()
     val draft =
         WebEventDraft(
             type = "income",
             date = "2026-11-19 10:00",
-            incomeKind = "interest",
-            incomeHasSource = false,
-            incomeInstitutionId = INST_A,
-            incomeInstrumentId = CASH_CNY,
+            incomeKind = "dividend",
+            incomeHasSource = true,
+            sourceInstitutionId = INST_A,
+            sourceInstrumentId = FUND,
             incomeAmount = "5",
             immediateWithdrawal = true,
         )
     val created = runBlocking { env.api.createEvent(body(draft)) }
     assertTrue(created is WriteResult.Ok)
-    assertEquals(4, env.repository.data.value!!.events.size)
+    // A withdrawn dividend is a single record: no linked external event.
+    assertEquals(3, env.repository.data.value!!.events.size)
 
     val income = env.repository.data.value!!.events.filterIsInstance<IncomeEvent>().single()
+    assertTrue(income.immediateExternalWithdrawal)
+    assertNull(income.destination)
     val deleted = runBlocking { env.api.deleteEvent(income.id) }
     assertTrue(deleted is WriteResult.Ok)
     assertEquals(2, env.repository.data.value!!.events.size)

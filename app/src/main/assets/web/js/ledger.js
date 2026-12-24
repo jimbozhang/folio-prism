@@ -103,10 +103,12 @@ const LedgerView = (() => {
     }
     if (event.type === 'income') {
       const kind = event.kind === 'interest' ? '利息' : '分红';
-      const source = event.source ? '来源 ' + positionLabel(data, event.source) : '无来源';
+      const sourceLabel = event.source ? positionLabel(data, event.source) : '无来源';
+      // Withdrawn dividends are a single record with no destination.
+      const withdrawn = !!event.immediateExternalWithdrawal && !event.destination;
       return {
-        title: kind + ' · ' + positionLabel(data, event.destination),
-        sub: source + note,
+        title: withdrawn ? kind : kind + ' · ' + positionLabel(data, event.destination),
+        sub: (withdrawn ? sourceLabel + ' · 已转出' : '来源 ' + sourceLabel) + note,
         amount: Fmt.signedNative(event.amount, event.currency || 'CNY'),
         amountClass: 'pos',
       };
@@ -471,7 +473,9 @@ const LedgerView = (() => {
       incomeInstitutionId: null,
       incomeInstrumentId: null,
       incomeAmount: '',
-      immediateWithdrawal: false,
+      // New income entries default to immediate withdrawal (dividend-only
+      // option); draftFromEvent overwrites this when editing.
+      immediateWithdrawal: true,
       externalLabel: '',
       externalDirection: 'out',
       externalClassification: 'capital',
@@ -772,7 +776,12 @@ const LedgerView = (() => {
     } else if (type === 'income') {
       body.appendChild(field('类型',
         selector([{ value: 'dividend', label: '分红' }, { value: 'interest', label: '利息' }],
-          draft.incomeKind, function (value) { draft.incomeKind = value; })));
+          draft.incomeKind, function (value) {
+            draft.incomeKind = value;
+            // The withdrawal option is dividend-only.
+            if (value !== 'dividend') draft.immediateWithdrawal = false;
+            rerender();
+          })));
       body.appendChild(field('',
         checkbox('有来源持仓', draft.incomeHasSource, function (checked) {
           draft.incomeHasSource = checked;
@@ -781,17 +790,22 @@ const LedgerView = (() => {
       if (draft.incomeHasSource) {
         positionBlock('来源', 'all', 'sourceInstitutionId', 'sourceInstrumentId');
       }
-      body.appendChild(el('div', 'section-label', '入账'));
-      positionBlock('入账', 'cash', 'incomeInstitutionId', 'incomeInstrumentId');
+      if (!draft.immediateWithdrawal) {
+        body.appendChild(el('div', 'section-label', '入账'));
+        positionBlock('入账', 'cash', 'incomeInstitutionId', 'incomeInstrumentId');
+      }
       body.appendChild(field('金额',
         textInput(draft.incomeAmount, function (value) { draft.incomeAmount = value; })));
-      body.appendChild(field('',
-        checkbox('立即转出（记一笔外部转出）', draft.immediateWithdrawal, function (checked) {
-          draft.immediateWithdrawal = checked;
-          rerender();
-        }), true));
+      // The withdrawal option is dividend-only; interest stays in the portfolio.
+      if (draft.incomeKind === 'dividend') {
+        body.appendChild(field('',
+          checkbox('立即转出到外部消费账户', draft.immediateWithdrawal, function (checked) {
+            draft.immediateWithdrawal = checked;
+            rerender();
+          }), true));
+      }
       if (draft.immediateWithdrawal) {
-        body.appendChild(field('转出账号备注',
+        body.appendChild(field('外部账户标签',
           textInput(draft.externalLabel, function (value) { draft.externalLabel = value; })));
       }
     } else if (type === 'expense') {
