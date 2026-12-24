@@ -578,21 +578,6 @@ private fun CategoryCard(
             }
             .sortedByDescending { (key, _) -> snapshot.positionValues[key] ?: BigDecimal.ZERO }
       }
-  val usdSubtotal =
-      remember(holdings, quotes) {
-        var native = BigDecimal.ZERO
-        holdings.forEach { (key, quantity) ->
-          val instrument = data.instrument(key.instrumentId)
-          if (instrument?.currency?.uppercase() == "USD") {
-            val price = quotes.quotes[instrument.id]?.price ?: instrument.quote.manualPrice
-            if (price != null) {
-              native = native.add(quantity.multiply(price))
-            }
-          }
-        }
-        native.takeIf { it.signum() != 0 }
-      }
-
   Card(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(12.dp),
@@ -664,14 +649,6 @@ private fun CategoryCard(
           goldSource = data.settings.gold.defaultSource,
           usdCny = quotes.fxRates["USD"],
       )
-      usdSubtotal?.let { native ->
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "美元资产 ${formatNative(native, "USD")}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
       if (category.incomplete) {
         Spacer(modifier = Modifier.height(4.dp))
         Text(

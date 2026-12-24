@@ -317,8 +317,6 @@ fun EventEditorDialog(
 
   val cashInstruments =
       remember(data.instruments) { data.instruments.filter { it.kind == InstrumentKind.CASH } }
-  val categoryNames =
-      remember(data.settings.categories) { data.settings.categories.associate { it.id to it.name } }
 
   // Holdings excluding the event being edited, so an edit never counts its
   // own out-leg as available again.
@@ -500,7 +498,7 @@ fun EventEditorDialog(
               title = config.title,
               institutions = data.institutions,
               instruments = config.instruments,
-              categoryNames = categoryNames,
+              categories = data.settings.categories,
               selectedInstitutionId = config.institutionId,
               selectedInstrumentId = config.instrumentId,
               quantities = editablePositions,
@@ -718,6 +716,9 @@ private fun pickerConfig(
             instruments = data.instruments,
             institutionId = form.sourceInstitutionId,
             instrumentId = form.sourceInstrumentId,
+            // Interest income comes from held positions: offer the same
+            // held-only filter as the transfer source picker.
+            heldFilter = form.incomeKind == "interest",
             eligibleInstrumentIds =
                 if (initial == null && form.incomeKind == "dividend") {
                   dividendSourceInstrumentIds(data)

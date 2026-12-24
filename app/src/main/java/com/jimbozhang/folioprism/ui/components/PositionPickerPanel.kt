@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.domain.calc.PositionKey
+import com.jimbozhang.folioprism.domain.model.Category
 import com.jimbozhang.folioprism.domain.model.Institution
 import com.jimbozhang.folioprism.domain.model.Instrument
 import com.jimbozhang.folioprism.domain.model.InstrumentKind
@@ -66,7 +67,7 @@ fun PositionPickerPanel(
     title: String,
     institutions: List<Institution>,
     instruments: List<Instrument>,
-    categoryNames: Map<String, String>,
+    categories: List<Category>,
     selectedInstitutionId: String?,
     selectedInstrumentId: String?,
     quantities: Map<PositionKey, BigDecimal> = emptyMap(),
@@ -102,7 +103,13 @@ fun PositionPickerPanel(
   val visibleInstruments =
       when {
         eligibleInstrumentIds != null && !showAll ->
-            instruments.filter { it.id in eligibleInstrumentIds }
+            // "Available" means actually held: besides the eligible-id set,
+            // instruments with no (or zero) quantity at the selected
+            // institution are hidden too.
+            instruments.filter { instrument ->
+              val quantity = quantities[PositionKey(institutionId ?: "", instrument.id)]
+              instrument.id in eligibleInstrumentIds && quantity != null && quantity.signum() != 0
+            }
 
         heldOnlyFilter && !showAll ->
             instruments.filter { instrument ->
@@ -112,14 +119,17 @@ fun PositionPickerPanel(
 
         else -> instruments
       }
-  val sortedInstruments =
-      visibleInstruments.sortedWith(
-          compareByDescending<Instrument> {
-                values[PositionKey(institutionId ?: "", it.id)]
-                    ?: BigDecimal.valueOf(Long.MIN_VALUE)
-              }
-              .thenBy { it.code }
-      )
+  // Instruments are grouped by category in the configured category order,
+  // sorted by code within each group. A single-category list (e.g. cash-only
+  // pickers) renders without group headers.
+  val categoryName = categories.associate { it.id to it.name }
+  val categoryOrder = categories.associate { it.id to it.order }
+  val instrumentGroups =
+      visibleInstruments
+          .sortedWith(compareBy({ categoryOrder[it.categoryId] ?: Int.MAX_VALUE }, { it.code }))
+          .groupBy { it.categoryId }
+          .map { (categoryId, items) -> InstrumentGroup(categoryName[categoryId] ?: "其他", items) }
+  val showGroupHeaders = instrumentGroups.size > 1
 
   Box(modifier = modifier) {
     // This sheet is hosted in a dialog window whose bottom edge can extend
@@ -243,7 +253,7 @@ fun PositionPickerPanel(
 
             if (visibleInstitutions.isEmpty()) {
               PickerHint("没有包含可用资产的机构，可显示全部资产")
-            } else if (sortedInstruments.isEmpty()) {
+            } else if (visibleInstruments.isEmpty()) {
               PickerHint(
                   when {
                     eligibleInstrumentIds != null && !showAll -> "当前机构暂无可用资产"
@@ -256,73 +266,85 @@ fun PositionPickerPanel(
                   state = instrumentListState,
                   modifier = Modifier.fillMaxSize(),
               ) {
-                items(sortedInstruments, key = { it.id }) { instrument ->
-                  val key = PositionKey(institutionId ?: "", instrument.id)
-                  val selected =
-                      institutionId == selectedInstitutionId &&
-                          instrument.id == selectedInstrumentId
-                  Row(
-                      modifier =
-                          Modifier.fillMaxWidth()
-                              .clickable(enabled = institutionId != null) {
-                                val institution = institutionId ?: return@clickable
-                                onSelect(institution, instrument.id)
-                                onDismiss()
-                              }
-                              .padding(horizontal = 14.dp, vertical = 10.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                instrumentGroups.forEach { group ->
+                  if (showGroupHeaders) {
+                    item(key = "group_${group.label}") {
                       Text(
-                          text = "${instrument.code} ${instrument.name}",
-                          style = MaterialTheme.typography.bodyLarge,
-                          color = FolioInk,
-                      )
-                      Spacer(modifier = Modifier.height(2.dp))
-                      Text(
-                          text =
-                              buildString {
-                                append(
-                                    categoryNames[instrument.categoryId] ?: instrument.categoryId
-                                )
-                                append(" · ")
-                                append(instrument.currency)
-                                append(" · ")
-                                append(instrument.unit)
-                              },
-                          style = MaterialTheme.typography.bodySmall,
+                          text = group.label,
+                          style = MaterialTheme.typography.labelMedium,
                           color = FolioMuted,
-                      )
-                      val quantity = quantities[key]
-                      if (quantity != null && quantity.signum() != 0) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val isCash = instrument.kind == InstrumentKind.CASH
-                        val quantityText =
-                            if (isCash) formatCashNumber(quantity) else formatQuantity(quantity)
-                        val valuePart =
-                            values[key]?.let { value ->
-                              " · 约 " + (if (isCash) formatCashCny(value) else formatCny(value))
-                            } ?: ""
-                        Text(
-                            text = "持有 " + quantityText + " " + instrument.unit + valuePart,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = FolioMuted,
-                        )
-                      }
-                    }
-                    if (selected) {
-                      Icon(
-                          imageVector = Icons.Outlined.Check,
-                          contentDescription = null,
-                          tint = FolioGold,
-                          modifier = Modifier.size(20.dp),
+                          modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp),
                       )
                     }
                   }
-                  HorizontalDivider(
-                      modifier = Modifier.padding(start = 14.dp),
-                      color = FolioDivider,
-                  )
+                  items(group.instruments, key = { it.id }) { instrument ->
+                    val key = PositionKey(institutionId ?: "", instrument.id)
+                    val selected =
+                        institutionId == selectedInstitutionId &&
+                            instrument.id == selectedInstrumentId
+                    Row(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = institutionId != null) {
+                                  val institution = institutionId ?: return@clickable
+                                  onSelect(institution, instrument.id)
+                                  onDismiss()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${instrument.code} ${instrument.name}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = FolioInk,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text =
+                                buildString {
+                                  append(
+                                      categoryName[instrument.categoryId] ?: instrument.categoryId
+                                  )
+                                  append(" · ")
+                                  append(instrument.currency)
+                                  append(" · ")
+                                  append(instrument.unit)
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FolioMuted,
+                        )
+                        val quantity = quantities[key]
+                        if (quantity != null && quantity.signum() != 0) {
+                          Spacer(modifier = Modifier.height(2.dp))
+                          val isCash = instrument.kind == InstrumentKind.CASH
+                          val quantityText =
+                              if (isCash) formatCashNumber(quantity) else formatQuantity(quantity)
+                          val valuePart =
+                              values[key]?.let { value ->
+                                " · 约 " + (if (isCash) formatCashCny(value) else formatCny(value))
+                              } ?: ""
+                          Text(
+                              text = "持有 " + quantityText + " " + instrument.unit + valuePart,
+                              style = MaterialTheme.typography.bodySmall,
+                              color = FolioMuted,
+                          )
+                        }
+                      }
+                      if (selected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = FolioGold,
+                            modifier = Modifier.size(20.dp),
+                        )
+                      }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 14.dp),
+                        color = FolioDivider,
+                    )
+                  }
                 }
               }
             }
@@ -332,6 +354,8 @@ fun PositionPickerPanel(
     }
   }
 }
+
+private data class InstrumentGroup(val label: String, val instruments: List<Instrument>)
 
 @Composable
 private fun InstitutionRow(name: String, selected: Boolean, onClick: () -> Unit) {
