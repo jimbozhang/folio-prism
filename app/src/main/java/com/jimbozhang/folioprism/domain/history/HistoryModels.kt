@@ -80,13 +80,22 @@ data class DailyFlow(
     val totalInflow: BigDecimal = BigDecimal.ZERO,
     /**
      * The dividend part of the day's flows, positive = toward the category (or position).
-     * [dividendByCategory] is the dividend subset of [internalByCategory] (cross-category dividends
-     * only); [dividendByPosition] is the dividend subset of [positionFlows]. The chart's "exclude
-     * dividends" marker mode subtracts these legs, and also the part of the day's outflow that is a
-     * dividend transferred straight back out, so dividend pass-through days stay unmarked.
+     * [dividendByCategory] is the dividend subset of [internalByCategory] for cross-category
+     * dividends, plus the outflow leg of income withdrawn straight out — that leg rides in
+     * [externalByCategory] since the money leaves the portfolio; [dividendByPosition] is the
+     * dividend subset of [positionFlows]. The chart's "exclude dividends" marker mode subtracts
+     * these legs, and also the part of the day's outflow that is a dividend transferred straight
+     * back out, so dividend pass-through days stay unmarked.
      */
     val dividendByCategory: Map<String, BigDecimal> = emptyMap(),
     val dividendByPosition: Map<PositionKey, BigDecimal> = emptyMap(),
+    /**
+     * Dividend income withdrawn straight to an external account on this day, positive = amount
+     * withdrawn. The withdrawal itself rides in [externalByCategory] as an outflow; this total lets
+     * the chart's "exclude dividends" marker mode treat that outflow as dividend money leaving
+     * rather than capital, so the day stays unmarked.
+     */
+    val withdrawnOutflow: BigDecimal = BigDecimal.ZERO,
 ) {
   /** Net flow of one category, positive = into the category. */
   fun netFor(categoryId: String): BigDecimal =

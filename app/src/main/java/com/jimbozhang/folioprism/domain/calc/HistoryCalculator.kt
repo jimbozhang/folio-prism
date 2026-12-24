@@ -117,6 +117,8 @@ object HistoryCalculator {
     // chart can optionally keep dividend days out of its flow markers.
     val dailyDividend = linkedMapOf<LocalDate, MutableMap<String, BigDecimal>>()
     val dailyDividendPosition = linkedMapOf<LocalDate, MutableMap<PositionKey, BigDecimal>>()
+    // Dividend income withdrawn straight to an external account each day.
+    val dailyWithdrawn = linkedMapOf<LocalDate, BigDecimal>()
 
     fun addDaily(
         target: MutableMap<LocalDate, MutableMap<String, BigDecimal>>,
@@ -281,13 +283,19 @@ object HistoryCalculator {
             }
             // Immediately withdrawn income (destination == null): the money
             // never entered the portfolio, so there is no destination side.
-            // Book the source category's outflow anyway so the category P&L
-            // keeps the dividend gain (P&L = MV change - flows), matching the
-            // source leg of the old two-event representation.
+            // Book the source category's outflow on the external map — the
+            // money leaves the portfolio, and internal entries must cancel
+            // across categories, which a one-sided withdrawal cannot. The
+            // range-total flows entry keeps the category P&L gain (P&L = MV
+            // change - flows), matching the source leg of the old two-event
+            // representation.
             if (destination == null && source != null && sourceCategory != null) {
               add(flows, sourceCategory, amountCny.negate())
-              addDaily(dailyInternal, date, sourceCategory, amountCny.negate())
-              if (isDividend) addDaily(dailyDividend, date, sourceCategory, amountCny.negate())
+              addDaily(dailyExternal, date, sourceCategory, amountCny.negate())
+              if (isDividend) {
+                addDaily(dailyDividend, date, sourceCategory, amountCny.negate())
+                dailyWithdrawn[date] = (dailyWithdrawn[date] ?: BigDecimal.ZERO).add(amountCny)
+              }
             }
           }
         }
@@ -481,6 +489,7 @@ object HistoryCalculator {
             totalInflow = dailyTotalInflow[day] ?: BigDecimal.ZERO,
             dividendByCategory = dailyDividend[day].orEmpty(),
             dividendByPosition = dailyDividendPosition[day].orEmpty(),
+            withdrawnOutflow = dailyWithdrawn[day] ?: BigDecimal.ZERO,
         )
       }
     }

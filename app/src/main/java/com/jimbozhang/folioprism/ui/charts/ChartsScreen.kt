@@ -2120,7 +2120,8 @@ enum class FlowMarkerMode {
  *
  * "Exclude dividends" drops the dividend legs themselves, and also the outflow that is a dividend
  * being passed straight out again: when a scope receives a dividend and transfers out at least that
- * much on the same day, that portion of the outflow is dividend money leaving, not capital.
+ * much on the same day, that portion of the outflow is dividend money leaving, not capital. A
+ * dividend withdrawn straight to an external account on receipt counts the same way.
  */
 internal fun flowMarkerValues(
     flows: List<DailyFlow>,
@@ -2153,9 +2154,12 @@ private fun markerFor(
         flow.externalByCategory.values.fold(BigDecimal.ZERO) { acc, value ->
           if (value.signum() < 0) acc.subtract(value) else acc
         }
+    // Dividend money that can fund the day's outflow: dividends received
+    // into positions, plus dividends withdrawn straight out on receipt.
+    val dividendMoney = dividendIn.add(flow.withdrawnOutflow)
     val funded =
-        if (excludeDividends && dividendIn.signum() > 0 && grossOutflow >= dividendIn) {
-          dividendIn
+        if (excludeDividends && dividendMoney.signum() > 0 && grossOutflow >= dividendMoney) {
+          dividendMoney
         } else {
           BigDecimal.ZERO
         }

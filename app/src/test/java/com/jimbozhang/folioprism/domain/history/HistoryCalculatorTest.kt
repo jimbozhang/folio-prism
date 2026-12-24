@@ -510,6 +510,14 @@ class HistoryCalculatorTest {
     assertTrue(day.positionFlows[PositionKey(INST_A, CASH_CNY)] == null)
     assertDecimal("-100", day.dividendByPosition[PositionKey(INST_A, FUND)])
     assertTrue(day.dividendByPosition[PositionKey(INST_A, CASH_CNY)] == null)
+
+    // The outflow leaves the portfolio, so it rides on the external map:
+    // the whole-portfolio paths (net total, summary net flow) see it, and
+    // internal entries keep cancelling across categories.
+    assertDecimal("-100", day.externalByCategory[CategoryIds.GROWTH])
+    assertNull(day.internalByCategory[CategoryIds.GROWTH])
+    assertDecimal("-100", day.netTotal)
+    assertDecimal("100", day.withdrawnOutflow)
   }
 
   @Test

@@ -75,6 +75,40 @@ class FlowMarkersTest {
   }
 
   @Test
+  fun immediatelyWithdrawnDividendIsOutflowOnlyInAllMode() {
+    // A dividend withdrawn straight to an external account on receipt: the
+    // outflow rides in the external map because the money leaves the
+    // portfolio. "All" shows it as an outflow; "exclude dividends" treats it
+    // as dividend money leaving and stays quiet.
+    val flow =
+        DailyFlow(
+            date = date,
+            externalByCategory = mapOf("fund" to bd("-100")),
+            dividendByCategory = mapOf("fund" to bd("-100")),
+            dividendByPosition = mapOf(fundKey to bd("-100")),
+            withdrawnOutflow = bd("100"),
+        )
+    assertMarker("-100", markers(flow, null, FlowMarkerMode.ALL)[date])
+    assertTrue(markers(flow, null, FlowMarkerMode.EX_DIVIDENDS).isEmpty())
+  }
+
+  @Test
+  fun withdrawnDividendDoesNotHideOtherOutflows() {
+    // A withdrawn dividend beside a separate capital withdrawal on the same
+    // day: "exclude dividends" hides only the dividend portion.
+    val flow =
+        DailyFlow(
+            date = date,
+            externalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("-50")),
+            dividendByCategory = mapOf("fund" to bd("-100")),
+            dividendByPosition = mapOf(fundKey to bd("-100")),
+            withdrawnOutflow = bd("100"),
+        )
+    assertMarker("-150", markers(flow, null, FlowMarkerMode.ALL)[date])
+    assertMarker("-50", markers(flow, null, FlowMarkerMode.EX_DIVIDENDS)[date])
+  }
+
+  @Test
   fun categoryDividendOnlyDayMarksInflowInAllModeOnly() {
     val flow = dividendFlow(internalByCategory = mapOf("fund" to bd("-100"), "cash" to bd("100")))
     assertMarker("100", markers(flow, "cash", FlowMarkerMode.ALL)[date])
