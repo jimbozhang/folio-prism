@@ -103,15 +103,17 @@ fun TransactionsScreen(
   var editingEvent by remember { mutableStateOf<Event?>(null) }
   var viewingEvent by remember { mutableStateOf<Event?>(null) }
   var showFilterSheet by remember { mutableStateOf(false) }
-  // Saved individually so the filter survives bottom-tab switches.
+  // Saved individually so the filter survives bottom-tab switches; the id
+  // lists are stored as lists since rememberSaveable saves bundle-compatible
+  // types natively, and converted to sets where the filter needs them.
   var filterType by rememberSaveable { mutableStateOf<String?>(null) }
-  var filterInstitution by rememberSaveable { mutableStateOf<String?>(null) }
-  var filterInstrument by rememberSaveable { mutableStateOf<String?>(null) }
-  val filter = TransactionFilter(filterType, filterInstitution, filterInstrument)
+  var filterInstitutions by rememberSaveable { mutableStateOf(listOf<String>()) }
+  var filterInstruments by rememberSaveable { mutableStateOf(listOf<String>()) }
+  val filter = TransactionFilter(filterType, filterInstitutions.toSet(), filterInstruments.toSet())
   val updateFilter: (TransactionFilter) -> Unit = {
     filterType = it.type
-    filterInstitution = it.institutionId
-    filterInstrument = it.instrumentId
+    filterInstitutions = it.institutionIds.toList()
+    filterInstruments = it.instrumentIds.toList()
   }
   val categoryNames =
       remember(data.settings.categories) { data.settings.categories.associate { it.id to it.name } }
@@ -313,13 +315,17 @@ private fun ActiveFilterRow(
       val label = eventTypeFilterOptions.firstOrNull { it.first == type }?.second ?: type
       ActiveFilterChip(label) { onFilterChange(filter.copy(type = null)) }
     }
-    filter.institutionId?.let { id ->
+    filter.institutionIds.forEach { id ->
       val label = data.institutions.firstOrNull { it.id == id }?.name ?: id
-      ActiveFilterChip(label) { onFilterChange(filter.copy(institutionId = null)) }
+      ActiveFilterChip(label) {
+        onFilterChange(filter.copy(institutionIds = filter.institutionIds - id))
+      }
     }
-    filter.instrumentId?.let { id ->
+    filter.instrumentIds.forEach { id ->
       val label = data.instrument(id)?.let { "${it.code} ${it.name}" } ?: id
-      ActiveFilterChip(label) { onFilterChange(filter.copy(instrumentId = null)) }
+      ActiveFilterChip(label) {
+        onFilterChange(filter.copy(instrumentIds = filter.instrumentIds - id))
+      }
     }
     if (filter.activeCount > 1) {
       Text(

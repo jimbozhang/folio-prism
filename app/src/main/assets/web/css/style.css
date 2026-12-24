@@ -591,7 +591,6 @@ button { font: inherit; }
 }
 .sim-delta.gain { color: var(--green); }
 .sim-delta.loss { color: var(--coral); }
-.sim-tag { font-size: 11px; font-weight: 400; color: var(--muted); }
 
 /* Simulate mode: delta readouts on the summary card and the allocation card */
 .summary-delta {

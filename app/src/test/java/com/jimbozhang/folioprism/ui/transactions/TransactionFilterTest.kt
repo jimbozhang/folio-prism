@@ -83,7 +83,7 @@ class TransactionFilterTest {
 
   @Test
   fun institutionFilterMatchesEitherLeg() {
-    val filter = TransactionFilter(institutionId = INST_B)
+    val filter = TransactionFilter(institutionIds = setOf(INST_B))
 
     assertTrue(filter.matches(moved))
     assertFalse(filter.matches(opened))
@@ -91,7 +91,7 @@ class TransactionFilterTest {
 
   @Test
   fun instrumentFilterMatchesEitherLeg() {
-    val filter = TransactionFilter(instrumentId = FUND)
+    val filter = TransactionFilter(instrumentIds = setOf(FUND))
 
     assertTrue(filter.matches(moved))
     assertTrue(filter.matches(dividend))
@@ -102,29 +102,75 @@ class TransactionFilterTest {
   fun institutionAndInstrumentMustMatchTheSameLeg() {
     // FUND belongs to INST_A and CASH_CNY to INST_B: the combination exists
     // only on the out leg, so it is matched; crossing the legs is not.
-    assertTrue(TransactionFilter(institutionId = INST_A, instrumentId = FUND).matches(moved))
-    assertFalse(TransactionFilter(institutionId = INST_B, instrumentId = FUND).matches(moved))
+    assertTrue(
+        TransactionFilter(institutionIds = setOf(INST_A), instrumentIds = setOf(FUND))
+            .matches(moved)
+    )
+    assertFalse(
+        TransactionFilter(institutionIds = setOf(INST_B), instrumentIds = setOf(FUND))
+            .matches(moved)
+    )
+  }
+
+  @Test
+  fun multiInstitutionSelectionIsAUnion() {
+    val filter = TransactionFilter(institutionIds = setOf(INST_A, INST_B))
+
+    assertTrue(filter.matches(moved))
+    assertTrue(filter.matches(opened))
+    assertTrue(filter.matches(dividend))
+    assertTrue(filter.matches(interest))
+    assertEquals(2, filter.activeCount)
+  }
+
+  @Test
+  fun multiInstrumentSelectionMatchesAnyLeg() {
+    val filter = TransactionFilter(instrumentIds = setOf(FUND, GROWTH))
+
+    assertTrue(filter.matches(moved))
+    assertTrue(filter.matches(opened))
+    assertTrue(filter.matches(dividend))
+    assertFalse(filter.matches(interest))
+  }
+
+  @Test
+  fun multiSelectStillRequiresOneMatchingLeg() {
+    // INST_A matches every leg of feePaying except the fee position (INST_B),
+    // and FUND/GROWTH both appear on INST_A legs, so this passes; adding INST_B
+    // to the institution set does not break it, but an unrelated instrument set does.
+    val ok = TransactionFilter(institutionIds = setOf(INST_A), instrumentIds = setOf(FUND, GROWTH))
+    assertTrue(ok.matches(feePaying))
+    val bad = TransactionFilter(institutionIds = setOf(INST_A), instrumentIds = setOf(CASH_CNY))
+    assertFalse(bad.matches(feePaying))
   }
 
   @Test
   fun incomeWithoutSourceMatchesDestinationOnly() {
-    assertTrue(TransactionFilter(institutionId = INST_B).matches(interest))
-    assertFalse(TransactionFilter(institutionId = INST_A).matches(interest))
+    assertTrue(TransactionFilter(institutionIds = setOf(INST_B)).matches(interest))
+    assertFalse(TransactionFilter(institutionIds = setOf(INST_A)).matches(interest))
   }
 
   @Test
   fun transferFeeAccountCountsAsTouchedPosition() {
-    assertTrue(TransactionFilter(institutionId = INST_B).matches(feePaying))
-    assertTrue(TransactionFilter(instrumentId = CASH_CNY).matches(feePaying))
+    assertTrue(TransactionFilter(institutionIds = setOf(INST_B)).matches(feePaying))
+    assertTrue(TransactionFilter(instrumentIds = setOf(CASH_CNY)).matches(feePaying))
     // The two legs still win when both filters are set together.
-    assertFalse(TransactionFilter(institutionId = INST_B, instrumentId = FUND).matches(feePaying))
+    assertFalse(
+        TransactionFilter(institutionIds = setOf(INST_B), instrumentIds = setOf(FUND))
+            .matches(feePaying)
+    )
   }
 
   @Test
-  fun activeCountCountsSetDimensions() {
-    val filter = TransactionFilter(type = "transfer", institutionId = INST_A, instrumentId = FUND)
+  fun activeCountCountsSelectedIds() {
+    val filter =
+        TransactionFilter(
+            type = "transfer",
+            institutionIds = setOf(INST_A, INST_B),
+            instrumentIds = setOf(FUND, GROWTH),
+        )
 
-    assertEquals(3, filter.activeCount)
+    assertEquals(5, filter.activeCount)
     assertFalse(filter.isEmpty)
   }
 }

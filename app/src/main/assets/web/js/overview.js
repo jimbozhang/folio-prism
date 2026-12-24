@@ -36,7 +36,9 @@ const OverviewView = {
         positions: positionsOf(overview, category.id),
         refs: refs,
       }));
-      if (!isSatellite(category)) {
+      // Satellites and cash carry no range viz on the home page: their cards
+      // show only value, share and holdings.
+      if (!isSatellite(category) && !category.isCash) {
         refs.vizHost.appendChild(categoryRangeViz(category));
       }
     });
@@ -184,6 +186,8 @@ function categoryCard(category, opts) {
   const editable = o.editable || null;
   const refs = o.refs || {};
   const satellite = isSatellite(category);
+  // Cash reads like a satellite: no target text, neutral share color.
+  const quiet = satellite || category.isCash === true;
   const card = el('div', 'cat-card');
   card.id = 'cat-' + category.id;
 
@@ -191,9 +195,8 @@ function categoryCard(category, opts) {
   const line = el('div', 'cat-title-line');
   line.appendChild(colorDot(category.color));
   line.appendChild(el('span', 'cat-name', category.name));
-  if (satellite) line.appendChild(el('span', 'sim-tag', '不计入再平衡'));
   const share = el('span',
-    'cat-share' + (satellite ? '' : ' ' + (category.inRange ? 'in' : 'out')),
+    'cat-share' + (quiet ? '' : ' ' + (category.inRange ? 'in' : 'out')),
     Fmt.percent(category.share));
   line.appendChild(share);
   head.appendChild(line);
@@ -237,10 +240,8 @@ function categoryCard(category, opts) {
   values.appendChild(main);
 
   const targetText = el('div', 'cat-target');
-  if (satellite) {
+  if (quiet) {
     targetText.textContent = '占总资产 ' + Fmt.percent(category.share);
-  } else if (category.isCash) {
-    targetText.textContent = '由其他类别推导';
   } else {
     targetText.className = 'cat-range';
     targetText.textContent =
@@ -371,9 +372,10 @@ function positionsTable(positions, total) {
 
 /**
  * Allocation bars: share against the target band for each category.
- * Satellite categories follow the strategy rows with a fill only: no target
- * band or target line. The overview passes a row click handler that expands
- * the matching card; the simulation mode reuses the card without navigation.
+ * Categories shown without target or range (satellites and cash) render with
+ * a fill only: no range band, marks or target line. The overview passes a row
+ * click handler that expands the matching card; the simulation mode reuses the
+ * card without navigation.
  */
 function allocationCard(categories, options) {
   const opts = options || {};
@@ -386,6 +388,8 @@ function allocationCard(categories, options) {
 
   categories.forEach(function (category) {
     const satellite = isSatellite(category);
+    // Cash reads like a satellite in the allocation rows too.
+    const quiet = satellite || category.isCash === true;
     const row = el('div', 'alloc-row');
     if (opts.onRowClick) {
       row.title = '点击定位到分类卡片';
@@ -395,7 +399,7 @@ function allocationCard(categories, options) {
     const name = el('div', 'alloc-name');
     name.appendChild(colorDot(category.color));
     name.appendChild(el('span', 'nm', category.name));
-    if (!satellite && !category.isCash) {
+    if (!quiet) {
       name.appendChild(el('span', 'target',
         Fmt.pctPoints(category.minPct, 1) + '–' + Fmt.pctPoints(category.maxPct, 1)));
     }
@@ -403,7 +407,7 @@ function allocationCard(categories, options) {
 
     const amounts = el('div', 'alloc-amounts');
     amounts.appendChild(el('div', 'current', amountText(category.valueCny)));
-    if (!satellite) {
+    if (!quiet) {
       amounts.appendChild(el('div', 'target', '目标 ' + amountText(category.targetValueCny)));
     }
     if (opts.deltaFor) {
@@ -415,22 +419,19 @@ function allocationCard(categories, options) {
     row.appendChild(amounts);
 
     const bar = el('div', 'alloc-bar');
-    if (!satellite) {
-      // Cash has no rule band: fill and target line only.
-      if (!category.isCash) {
-        const minPos = barPosition(category.visualMin, scale);
-        const maxPos = barPosition(category.visualMax, scale);
-        const zone = el('div', 'alloc-zone');
-        zone.style.left = minPos + '%';
-        zone.style.width = Math.max(0, maxPos - minPos) + '%';
-        bar.appendChild(zone);
+    if (!quiet) {
+      const minPos = barPosition(category.visualMin, scale);
+      const maxPos = barPosition(category.visualMax, scale);
+      const zone = el('div', 'alloc-zone');
+      zone.style.left = minPos + '%';
+      zone.style.width = Math.max(0, maxPos - minPos) + '%';
+      bar.appendChild(zone);
 
-        [minPos, maxPos].forEach(function (position) {
-          const mark = el('div', 'alloc-mark');
-          mark.style.left = position + '%';
-          bar.appendChild(mark);
-        });
-      }
+      [minPos, maxPos].forEach(function (position) {
+        const mark = el('div', 'alloc-mark');
+        mark.style.left = position + '%';
+        bar.appendChild(mark);
+      });
 
       const fill = el('div', 'alloc-fill');
       fill.style.width = barPosition(category.visualShare, scale) + '%';
@@ -449,7 +450,7 @@ function allocationCard(categories, options) {
     row.appendChild(bar);
 
     const pcts = el('div', 'alloc-pcts');
-    if (satellite) {
+    if (quiet) {
       pcts.appendChild(el('div', 'current muted', Fmt.percent(category.share)));
     } else {
       pcts.appendChild(el('div', 'current ' + (category.inRange ? 'in' : 'out'),

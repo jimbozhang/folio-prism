@@ -148,28 +148,50 @@ fun HomeScreen(data: PortfolioData, quotes: QuoteSnapshot, contentPadding: Paddi
       )
     }
     items(strategyCategories, key = { it.category.id }) { category ->
-      CategoryCard(
-          category = category,
-          data = data,
-          quotes = quotes,
-          snapshot = snapshot,
-          positions = positions,
-          expanded = category.category.id in expandedIds,
-          onToggleExpanded = {
-            val id = category.category.id
-            expandedIds =
-                if (id in expandedIds) {
-                  expandedIds - id
-                } else {
-                  expandedIds + id
-                }
-          },
-      )
+      // Cash reads like a satellite on the home page: the quiet card with
+      // no target value and no range markers, kept in its category order.
+      if (category.withoutTargetOnHome) {
+        QuietCategoryCard(
+            category = category,
+            data = data,
+            quotes = quotes,
+            snapshot = snapshot,
+            positions = positions,
+            expanded = category.category.id in expandedIds,
+            onToggleExpanded = {
+              val id = category.category.id
+              expandedIds =
+                  if (id in expandedIds) {
+                    expandedIds - id
+                  } else {
+                    expandedIds + id
+                  }
+            },
+        )
+      } else {
+        CategoryCard(
+            category = category,
+            data = data,
+            quotes = quotes,
+            snapshot = snapshot,
+            positions = positions,
+            expanded = category.category.id in expandedIds,
+            onToggleExpanded = {
+              val id = category.category.id
+              expandedIds =
+                  if (id in expandedIds) {
+                    expandedIds - id
+                  } else {
+                    expandedIds + id
+                  }
+            },
+        )
+      }
     }
     // Satellite assets belong to the portfolio value but not to the
     // rebalancing strategy: a quiet card after the seven strategy cards.
     items(satelliteCategories, key = { it.category.id }) { category ->
-      SatelliteCard(
+      QuietCategoryCard(
           category = category,
           data = data,
           quotes = quotes,
@@ -218,11 +240,21 @@ private fun PortfolioOverview(
               color = FolioDivider,
           )
         }
-        OverviewRow(
-            category = category,
-            scale = scale,
-            onClick = { onCategoryClick(category.category.id) },
-        )
+        // Cash keeps its place among the strategy rows but reads like a
+        // satellite row: no target text, fill-only bar, neutral percentage.
+        if (category.withoutTargetOnHome) {
+          QuietOverviewRow(
+              category = category,
+              scale = scale,
+              onClick = { onCategoryClick(category.category.id) },
+          )
+        } else {
+          OverviewRow(
+              category = category,
+              scale = scale,
+              onClick = { onCategoryClick(category.category.id) },
+          )
+        }
       }
       // Satellite rows follow the strategy rows: they count toward
       // total assets but carry no target or range, so the bar shows
@@ -232,7 +264,7 @@ private fun PortfolioOverview(
             modifier = Modifier.padding(horizontal = 14.dp),
             color = FolioDivider,
         )
-        SatelliteOverviewRow(
+        QuietOverviewRow(
             category = category,
             scale = scale,
             onClick = { onCategoryClick(category.category.id) },
@@ -310,11 +342,11 @@ private fun OverviewRow(category: CategorySnapshot, scale: Float, onClick: () ->
 }
 
 /**
- * Quiet allocation row for satellite categories: amount and actual share of total assets only. No
- * target line, no range band or min/max markers.
+ * Quiet allocation row for categories shown without target or range (satellites and cash): amount
+ * and actual share of total assets only. No target line, no range band or min/max markers.
  */
 @Composable
-private fun SatelliteOverviewRow(category: CategorySnapshot, scale: Float, onClick: () -> Unit) {
+private fun QuietOverviewRow(category: CategorySnapshot, scale: Float, onClick: () -> Unit) {
   val color = remember(category.category.color) { parseCategoryColor(category.category) }
   Row(
       modifier =
@@ -617,31 +649,21 @@ private fun CategoryCard(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        if (category.category.id == CategoryIds.CASH) {
-          Text(
-              text = cashGapText(category.gapToTargetCny),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        } else {
-          Text(
-              text =
-                  "区间 ${formatPercent(SnapshotCalculator.fraction(category.category.minPct))}" +
-                      " – ${formatPercent(SnapshotCalculator.fraction(category.category.maxPct))}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-      Spacer(modifier = Modifier.height(10.dp))
-      if (category.category.id != CategoryIds.CASH) {
-        CategoryRangeBar(
-            category = category,
-            expanded = expanded,
-            goldSource = data.settings.gold.defaultSource,
-            usdCny = quotes.fxRates["USD"],
+        Text(
+            text =
+                "区间 ${formatPercent(SnapshotCalculator.fraction(category.category.minPct))}" +
+                    " – ${formatPercent(SnapshotCalculator.fraction(category.category.maxPct))}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
+      Spacer(modifier = Modifier.height(10.dp))
+      CategoryRangeBar(
+          category = category,
+          expanded = expanded,
+          goldSource = data.settings.gold.defaultSource,
+          usdCny = quotes.fxRates["USD"],
+      )
       usdSubtotal?.let { native ->
         Spacer(modifier = Modifier.height(4.dp))
         Text(
@@ -688,11 +710,12 @@ private fun CategoryCard(
 }
 
 /**
- * Compact card for a satellite category: value, share of total assets and its holdings, with no
- * target/range bar. Kept visually quieter than the seven strategy cards on purpose.
+ * Compact card for categories shown without target or range (satellites and cash): value, share of
+ * total assets and its holdings, with no range bar. Kept visually quieter than the strategy cards
+ * on purpose.
  */
 @Composable
-private fun SatelliteCard(
+private fun QuietCategoryCard(
     category: CategorySnapshot,
     data: PortfolioData,
     quotes: QuoteSnapshot,
@@ -734,11 +757,6 @@ private fun SatelliteCard(
               text = category.category.name,
               style = MaterialTheme.typography.titleSmall,
               color = FolioInk,
-          )
-          Text(
-              text = "不计入再平衡",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
         Icon(
@@ -1166,15 +1184,6 @@ private fun diffText(diff: BigDecimal?): String =
       else -> formatCnyCompact(diff)
     }
 
-// Cash card: how far the current value is from the derived target, in words.
-private fun cashGapText(gap: BigDecimal?): String =
-    when {
-      gap == null -> "--"
-      gap.signum() == 0 -> "持平"
-      gap.signum() > 0 -> "高于目标 " + formatCnyCompact(gap)
-      else -> "低于目标 " + formatCnyCompact(gap.abs())
-    }
-
 private val TROY_OUNCE_GRAMS = BigDecimal("31.1035")
 
 /**
@@ -1263,6 +1272,13 @@ private fun MissingPricesBanner() {
     )
   }
 }
+
+/**
+ * Categories rendered without target or range on the home page: satellites, plus cash, which has no
+ * user-adjustable target of its own.
+ */
+private val CategorySnapshot.withoutTargetOnHome: Boolean
+  get() = isSatellite || category.id == CategoryIds.CASH
 
 private fun parseCategoryColor(category: Category): Color =
     runCatching { Color(android.graphics.Color.parseColor(category.color)) }.getOrElse { FolioGold }

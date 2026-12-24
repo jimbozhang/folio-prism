@@ -21,27 +21,29 @@ internal val eventTypeFilterOptions =
     )
 
 /**
- * Filter applied to the transaction list. Every dimension that is set must match; account and
- * instrument must match the SAME position reference, so a transfer whose two legs touch different
- * positions is not matched by a combination that no single leg satisfies.
+ * Filter applied to the transaction list. Type is single-choice; institution and instrument are
+ * multi-choice (an empty set means "all"). A position matches when its institution is among the
+ * selected ones AND its instrument is among the selected ones, on the SAME position reference, so a
+ * transfer whose two legs touch different positions is not matched by a combination that no single
+ * leg satisfies.
  */
 internal data class TransactionFilter(
     val type: String? = null,
-    val institutionId: String? = null,
-    val instrumentId: String? = null,
+    val institutionIds: Set<String> = emptySet(),
+    val instrumentIds: Set<String> = emptySet(),
 ) {
   val activeCount: Int
-    get() = listOfNotNull(type, institutionId, instrumentId).size
+    get() = (if (type != null) 1 else 0) + institutionIds.size + instrumentIds.size
 
   val isEmpty: Boolean
     get() = activeCount == 0
 
   fun matches(event: Event): Boolean {
     if (type != null && event.typeKey() != type) return false
-    if (institutionId == null && instrumentId == null) return true
+    if (institutionIds.isEmpty() && instrumentIds.isEmpty()) return true
     return event.filterRefs().any { ref ->
-      (institutionId == null || ref.institutionId == institutionId) &&
-          (instrumentId == null || ref.instrumentId == instrumentId)
+      (institutionIds.isEmpty() || ref.institutionId in institutionIds) &&
+          (instrumentIds.isEmpty() || ref.instrumentId in instrumentIds)
     }
   }
 }
