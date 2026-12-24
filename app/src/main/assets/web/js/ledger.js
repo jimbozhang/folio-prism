@@ -15,6 +15,17 @@ const LedgerView = (() => {
     external: '外部资金', opening: '建仓', adjustment: '调整',
   };
 
+  // The ledger filter splits income into its two kinds; the editor keeps a
+  // single income tab and lets the user pick the kind there.
+  const FILTER_TYPES = EVENT_TYPES.reduce(function (acc, type) {
+    if (type.key === 'income') {
+      acc.push({ key: 'interest', label: '利息' }, { key: 'dividend', label: '分红' });
+    } else {
+      acc.push(type);
+    }
+    return acc;
+  }, []);
+
   function instrumentOf(data, id) {
     return (data.instruments || []).find(function (item) { return item.id === id; });
   }
@@ -164,8 +175,16 @@ const LedgerView = (() => {
     };
   }
 
+  // The filter can also target a single income kind: "interest" and "dividend".
+  function typeMatches(event, type) {
+    if (type === 'interest' || type === 'dividend') {
+      return event.type === 'income' && event.kind === type;
+    }
+    return event.type === type;
+  }
+
   function matches(event, filter, data) {
-    if (filter.type !== 'all' && event.type !== filter.type) return false;
+    if (filter.type !== 'all' && !typeMatches(event, filter.type)) return false;
     // Same rule as the app: institution and instrument must be satisfied by
     // the SAME position reference, so a transfer touching two positions is
     // not matched by a combination no single leg fulfils.
@@ -201,7 +220,7 @@ const LedgerView = (() => {
     const toolbar = el('div', 'ledger-toolbar');
 
     const typeOptions = [{ value: 'all', label: '全部类型' }].concat(
-      EVENT_TYPES.map(function (type) { return { value: type.key, label: type.label }; }));
+      FILTER_TYPES.map(function (type) { return { value: type.key, label: type.label }; }));
     const typeSelect = selectEl(typeOptions, state.ledger.type, function (value) {
       state.ledger.type = value;
       renderList(listCard, state);

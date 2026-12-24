@@ -5,15 +5,19 @@ import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
+import com.jimbozhang.folioprism.domain.model.IncomeKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.positionRefs
 
+// The filter splits income into its two kinds; the event editor keeps a
+// single income type and lets the user pick the kind there.
 internal val eventTypeFilterOptions =
     listOf(
         "transfer" to "转账",
-        "income" to "利息/分红",
+        "interest" to "利息",
+        "dividend" to "分红",
         "external" to "外部",
         "expense" to "损耗",
         "opening" to "期初",
@@ -39,7 +43,7 @@ internal data class TransactionFilter(
     get() = activeCount == 0
 
   fun matches(event: Event): Boolean {
-    if (type != null && event.typeKey() != type) return false
+    if (type != null && !typeMatches(event, type)) return false
     if (institutionIds.isEmpty() && instrumentIds.isEmpty()) return true
     return event.filterRefs().any { ref ->
       (institutionIds.isEmpty() || ref.institutionId in institutionIds) &&
@@ -67,4 +71,15 @@ internal fun Event.typeKey(): String =
       is ExpenseEvent -> "expense"
       is OpeningEvent -> "opening"
       is AdjustmentEvent -> "adjustment"
+    }
+
+/**
+ * Type filter matching. Besides the event types, the filter offers "interest" and "dividend", which
+ * target a single income kind.
+ */
+private fun typeMatches(event: Event, type: String): Boolean =
+    when (type) {
+      "interest" -> event is IncomeEvent && event.kind == IncomeKind.INTEREST
+      "dividend" -> event is IncomeEvent && event.kind == IncomeKind.DIVIDEND
+      else -> event.typeKey() == type
     }

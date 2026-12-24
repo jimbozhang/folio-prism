@@ -73,11 +73,20 @@ class TransactionFilterTest {
   }
 
   @Test
-  fun typeFilterGroupsDividendAndInterestAsIncome() {
-    val filter = TransactionFilter(type = "income")
+  fun interestFilterMatchesOnlyInterestIncome() {
+    val filter = TransactionFilter(type = "interest")
+
+    assertTrue(filter.matches(interest))
+    assertFalse(filter.matches(dividend))
+    assertFalse(filter.matches(moved))
+  }
+
+  @Test
+  fun dividendFilterMatchesOnlyDividendIncome() {
+    val filter = TransactionFilter(type = "dividend")
 
     assertTrue(filter.matches(dividend))
-    assertTrue(filter.matches(interest))
+    assertFalse(filter.matches(interest))
     assertFalse(filter.matches(moved))
   }
 
