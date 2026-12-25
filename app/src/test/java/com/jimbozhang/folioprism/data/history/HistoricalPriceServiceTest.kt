@@ -407,6 +407,73 @@ class HistoricalPriceServiceTest {
   }
 
   /**
+   * A user-triggered refresh must probe even inside a persisted retry window armed by an earlier
+   * failure: maintain(force = true) bypasses the backoff, fetches, and clears the whole failure
+   * record — including the persisted failedReason. Normal maintenance inside the same window is
+   * still skipped.
+   */
+  @Test
+  fun forcedMaintenanceBypassesPersistedBackoff() = runBlocking {
+    val data =
+        portfolio(
+            instruments = listOf(quotedInstrument("etf", CategoryIds.US_EQUITY, code = "513500")),
+            events =
+                listOf(
+                    opening(
+                        ref(INST_A, "etf"),
+                        quantity = "10",
+                        date = "2025-06-01T00:00:00+08:00",
+                    )
+                ),
+        )
+    var respond = false
+    val fetcher = FakeFetcher { url -> if (!respond) null else tencentEveryDayResponse(url) }
+    val (dir, repo) = newRepo("history-force")
+    var nowMs = 0L
+    val service =
+        HistoricalPriceService(
+            fetcher,
+            repo,
+            retryCount = 0,
+            now = { "now" },
+            failureBackoffMs = 60_000L,
+            // A long persisted window so it outlives the in-memory backoff:
+            // the skip below can only be explained by the persisted record.
+            retryBaseMs = 200_000L,
+            clockMs = { nowMs },
+        )
+    val today = LocalDate.of(2026, 1, 31)
+
+    // Fail twice; the repeated failure arms the persisted window and the
+    // reason is persisted alongside it.
+    val first = service.maintain(data, today)
+    assertTrue(first.history.quotes["etf"]?.failedReason?.contains("no fake response") == true)
+    nowMs += 60_000L
+    val second = service.maintain(data, today)
+    assertEquals("260000", second.history.quotes["etf"]?.retryUntilMs)
+    val afterFailures = fetcher.requestCount
+
+    // Past the in-memory backoff but inside the persisted window: normal
+    // maintenance still skips the instrument.
+    nowMs += 70_000L
+    respond = true
+    val skipped = service.maintain(data, today)
+    assertTrue(skipped.logs.any { it.contains("history backoff: 513500") })
+    assertEquals(afterFailures, fetcher.requestCount)
+
+    // The forced run probes anyway, succeeds, and clears every failure marker.
+    val forced = service.maintain(data, today, force = true)
+    assertTrue(forced.logs.any { it.contains("history ok: 513500") })
+    assertEquals(afterFailures + 1, fetcher.requestCount)
+    assertNull(forced.history.quotes["etf"]?.retryUntilMs)
+    assertNull(forced.history.quotes["etf"]?.lastFailedAtMs)
+    assertNull(forced.history.quotes["etf"]?.failedReason)
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /**
    * A source that answers but has no data near the window end (e.g. a delisted instrument) is
    * treated like a failure for backoff purposes: the first incomplete fetch records without arming
    * a window, the retry still fails and arms the escalating window, and inside the window no
@@ -729,6 +796,207 @@ class HistoricalPriceServiceTest {
 
     assertTrue(result.logs.any { it.contains("history ok: 019838") })
     assertDecimal("107.5", result.history.quotes["bond"]?.auto?.get("2026-01-02")?.let(::bd))
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /**
+   * Real data often carries no explicit quote source. A bond-category code without one must still
+   * reach the eastmoney kline: the old fallback sent it to tencent, whose kline has almost no
+   * history for exchange bonds, leaving the curve interpolated from transaction prices.
+   */
+  @Test
+  fun bondCategoryWithoutExplicitSourceUsesEastMoneyKline() = runBlocking {
+    val data =
+        portfolio(
+            instruments = listOf(quotedInstrument("bond", CategoryIds.CN_BOND, code = "019838")),
+            events =
+                listOf(
+                    opening(
+                        ref(INST_A, "bond"),
+                        quantity = "10",
+                        date = "2026-01-01T00:00:00+08:00",
+                    )
+                ),
+        )
+    val fetcher = FakeFetcher { url ->
+      when {
+        url.contains("push2his.eastmoney.com") && url.contains("secid=1.019838") -> bondKlineJson
+        else -> null
+      }
+    }
+    val (dir, repo) = newRepo("history-bond-no-source")
+    val service = HistoricalPriceService(fetcher, repo, retryCount = 0, now = { "now" })
+
+    val result = service.maintain(data, LocalDate.of(2026, 1, 3))
+
+    assertTrue(result.logs.any { it.contains("history ok: 019838") })
+    assertDecimal("107.000", result.history.quotes["bond"]?.auto?.get("2026-01-01")?.let(::bd))
+    // The tencent kline was never consulted.
+    assertTrue(fetcher.urls.none { it.contains("param=") })
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /**
+   * An OTC bond fund (no exchange listing) in the bond category: the eastmoney kline comes back
+   * empty for its code, so the fetch chain falls through to the fund NAV instead of the sparse
+   * tencent last resort.
+   */
+  @Test
+  fun otcBondFundFallsBackToFundNavWhenKlineEmpty() = runBlocking {
+    val data =
+        portfolio(
+            instruments = listOf(quotedInstrument("otcbond", CategoryIds.CN_BOND, code = "006961")),
+            events =
+                listOf(
+                    opening(
+                        ref(INST_A, "otcbond"),
+                        quantity = "10",
+                        date = "2026-01-01T00:00:00+08:00",
+                    )
+                ),
+        )
+    val fetcher = FakeFetcher { url ->
+      when {
+        // A well-formed answer with no rows: the code has no exchange listing.
+        url.contains("push2his.eastmoney.com") -> """{"data":null}"""
+        url.contains("pingzhongdata/006961") -> fundJs
+        else -> null
+      }
+    }
+    val (dir, repo) = newRepo("history-otcbond")
+    val service = HistoricalPriceService(fetcher, repo, retryCount = 0, now = { "now" })
+
+    val result = service.maintain(data, LocalDate.of(2026, 1, 3))
+
+    assertTrue(result.logs.any { it.contains("history ok: 006961") })
+    assertDecimal("1.2", result.history.quotes["otcbond"]?.auto?.get("2026-01-01")?.let(::bd))
+    // The kline was tried first and came back empty; the tencent last resort was not needed.
+    assertTrue(fetcher.urls.any { it.contains("push2his.eastmoney.com") })
+    assertTrue(fetcher.urls.none { it.contains("param=") })
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /**
+   * A network failure at Eastmoney must never fall through to the fund API: fund code 019838 is an
+   * unrelated instrument whose NAV (~2.2) would corrupt the bond series (~107), and the wrong
+   * series would then pass the coverage check and never be refetched. The chain goes straight to
+   * the tencent kline instead.
+   */
+  @Test
+  fun bondNetworkFailureDoesNotBookUnrelatedFundNav() = runBlocking {
+    val data =
+        portfolio(
+            instruments = listOf(quotedInstrument("bond", CategoryIds.CN_BOND, code = "019838")),
+            events =
+                listOf(
+                    opening(
+                        ref(INST_A, "bond"),
+                        quantity = "10",
+                        date = "2026-01-01T00:00:00+08:00",
+                    )
+                ),
+        )
+    val fetcher = FakeFetcher { url ->
+      when {
+        // Null makes FakeFetcher throw: the kline source is unreachable, not empty.
+        url.contains("push2his.eastmoney.com") -> null
+        // A colliding fund would answer with its own NAV; it must never be asked.
+        url.contains("pingzhongdata/019838") -> fundJs
+        url.contains("param=sh019838") ->
+            """{"data":{"sh019838":{"qfqday":[["2026-01-01","106.9","107.0","107.1","106.8","100"],["2026-01-02","107.0","107.5","107.6","106.9","100"],["2026-01-03","107.4","107.6","107.7","107.3","100"]]}}}"""
+        else -> null
+      }
+    }
+    val (dir, repo) = newRepo("history-bond-netfail")
+    val service = HistoricalPriceService(fetcher, repo, retryCount = 0, now = { "now" })
+
+    val result = service.maintain(data, LocalDate.of(2026, 1, 3))
+
+    assertTrue(result.logs.any { it.contains("history ok: 019838") })
+    // The tencent bond scale, not the fund NAV.
+    assertDecimal("107.5", result.history.quotes["bond"]?.auto?.get("2026-01-02")?.let(::bd))
+    assertTrue(fetcher.urls.none { it.contains("pingzhongdata") })
+
+    dir.deleteRecursively()
+    Unit
+  }
+
+  /**
+   * A persisted retry window only suppresses retries for the route that armed it. Records from the
+   * old tencent routing of bond codes — unlabelled, as older app versions wrote them, or labelled
+   * TENCENT — must not block a fetch that now goes to eastmoney.
+   */
+  @Test
+  fun staleFailureRecordsDoNotBlockRetargetedRoute() = runBlocking {
+    val data =
+        portfolio(
+            instruments =
+                listOf(
+                    quotedInstrument("legacy", CategoryIds.CN_BOND, code = "019838"),
+                    quotedInstrument("retargeted", CategoryIds.CN_BOND, code = "019837"),
+                ),
+            events =
+                listOf(
+                    opening(
+                        ref(INST_A, "legacy"),
+                        quantity = "10",
+                        date = "2026-01-01T00:00:00+08:00",
+                    ),
+                    opening(
+                        ref(INST_A, "retargeted"),
+                        quantity = "10",
+                        date = "2026-01-01T00:00:00+08:00",
+                    ),
+                ),
+        )
+    val farFuture = "9999999999999"
+    val (dir, repo) = newRepo("history-stale-record")
+    repo.save(
+        PriceHistoryData(
+            quotes =
+                mapOf(
+                    // An older-version record: a window armed by the tencent routing, unlabelled.
+                    "legacy" to
+                        PriceSeries(
+                            source = "tencent kline (sh019838)",
+                            lastFailedAtMs = "1",
+                            retryUntilMs = farFuture,
+                        ),
+                    // A labelled record from a route that no longer applies.
+                    "retargeted" to
+                        PriceSeries(
+                            source = "tencent kline (sh019837)",
+                            lastFailedAtMs = "1",
+                            retryUntilMs = farFuture,
+                            failedSource = "TENCENT",
+                        ),
+                )
+        )
+    )
+    val fetcher = FakeFetcher { url ->
+      when {
+        url.contains("push2his.eastmoney.com") -> bondKlineJson
+        else -> null
+      }
+    }
+    val service = HistoricalPriceService(fetcher, repo, retryCount = 0, now = { "now" })
+
+    val result = service.maintain(data, LocalDate.of(2026, 1, 3))
+
+    assertTrue(result.logs.any { it.contains("history ok: 019838") })
+    assertTrue(result.logs.any { it.contains("history ok: 019837") })
+    assertTrue(result.logs.none { it.contains("history backoff") })
+    // Full coverage replaced the stale records: nothing is armed anymore.
+    assertNull(result.history.quotes["legacy"]?.retryUntilMs)
+    assertNull(result.history.quotes["legacy"]?.failedSource)
+    assertNull(result.history.quotes["retargeted"]?.retryUntilMs)
+    assertNull(result.history.quotes["retargeted"]?.failedSource)
 
     dir.deleteRecursively()
     Unit

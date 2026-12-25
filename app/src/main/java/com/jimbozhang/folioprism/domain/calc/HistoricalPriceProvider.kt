@@ -34,7 +34,37 @@ class HistoricalPriceProvider(
     lookup(history.quotes[instrumentId], date)?.let {
       return it
     }
-    return interpolate(eventPrices[instrumentId], date)?.also { usedInterpolation = true }
+    // Bridge the remaining gap with a straight line between the nearest known
+    // prices on either side. Known prices include the stored history closes on
+    // top of the transaction/opening/manual points, so a fallback segment
+    // connects smoothly into the first real close instead of jumping at the
+    // seam when history only starts mid-range.
+    return interpolate(
+            knownPoints(history.quotes[instrumentId], eventPrices[instrumentId]),
+            eventPrices[instrumentId],
+            date,
+        )
+        ?.also { usedInterpolation = true }
+  }
+
+  /** All known price points of one instrument: event/manual prices plus stored closes. */
+  private fun knownPoints(series: PriceSeries?, events: List<PricePoint>?): List<PricePoint>? {
+    val eventPoints = events.orEmpty()
+    if (series == null) {
+      return eventPoints.ifEmpty { null }
+    }
+    val stored = buildList {
+      series.manual.forEach { (day, price) ->
+        price.toBigDecimalOrNull()?.let { add(PricePoint(LocalDate.parse(day), it)) }
+      }
+      series.auto.forEach { (day, price) ->
+        price.toBigDecimalOrNull()?.let { add(PricePoint(LocalDate.parse(day), it)) }
+      }
+    }
+    if (stored.isEmpty()) {
+      return eventPoints.ifEmpty { null }
+    }
+    return (eventPoints + stored).sortedBy { it.date }
   }
 
   /** Current FX only; the date is irrelevant by design. */
@@ -68,10 +98,20 @@ class HistoricalPriceProvider(
   }
 
   /**
-   * Manual-price assets have no intermediate quotes. Connect the known transaction/opening/current
-   * manual prices with straight lines.
+   * Connects the known price points with straight lines. Manual-price assets have no intermediate
+   * quotes, so their curve is entirely interpolated; for quoted assets this only fills gaps the
+   * stored history does not cover.
+   *
+   * Outside the known range there is no second anchor to ramp to, and the flat-fill there consults
+   * only [flatFillPoints] (the transaction/opening prices): stored closes keep the lookup's 30-day
+   * staleness limit, so a range the history does not cover stays unpriced (and marks the day
+   * incomplete) instead of silently flat-filling a stale close.
    */
-  private fun interpolate(points: List<PricePoint>?, date: LocalDate): BigDecimal? {
+  private fun interpolate(
+      points: List<PricePoint>?,
+      flatFillPoints: List<PricePoint>?,
+      date: LocalDate,
+  ): BigDecimal? {
     if (points.isNullOrEmpty()) return null
     points
         .firstOrNull { it.date == date }
@@ -94,9 +134,11 @@ class HistoricalPriceProvider(
           previous.price.add(delta.multiply(fraction))
         }
       }
-      previous != null -> previous.price
-      next != null -> next.price
-      else -> null
+      else -> {
+        val fillPrevious = flatFillPoints?.lastOrNull { it.date.isBefore(date) }
+        val fillNext = flatFillPoints?.firstOrNull { it.date.isAfter(date) }
+        fillPrevious?.price ?: fillNext?.price
+      }
     }
   }
 }

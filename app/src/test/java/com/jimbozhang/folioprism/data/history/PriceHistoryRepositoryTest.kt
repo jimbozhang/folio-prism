@@ -41,6 +41,43 @@ class PriceHistoryRepositoryTest {
     assertTrue(loaded.quotes.isEmpty())
   }
 
+  /**
+   * A series without failures must not carry a wall of explicit nulls: unset optional fields are
+   * omitted from the written file. Files written by older versions with explicit nulls still decode
+   * into the same state.
+   */
+  @Test
+  fun `unset failure fields are omitted and explicit nulls still load`() = runBlocking {
+    val (repo, file) = tempRepo()
+    repo.save(
+        PriceHistoryData(
+            quotes = mapOf("ins_a" to PriceSeries(auto = mapOf("2026-01-01" to "1.0")))
+        )
+    )
+    val text = file.readText(Charsets.UTF_8)
+    assertFalse(text.contains("failedSource"))
+    assertFalse(text.contains("failedReason"))
+    assertFalse(text.contains("retryUntilMs"))
+    assertFalse(text.contains("lastFailedAtMs"))
+    assertTrue(text.contains("\"1.0\""))
+
+    // An older file with the fields present as nulls decodes unchanged.
+    val (repo2, file2) = tempRepo()
+    file2.writeText(
+        """
+        {"schemaVersion":1,"updatedAt":"","quotes":{"ins_a":{"auto":{"2026-01-01":"1.0"},
+        "manual":{},"lastAutoFetchAt":null,"source":null,"retryUntilMs":null,
+        "lastFailedAtMs":null,"failedSource":null,"failedReason":null}}}
+        """
+            .trimIndent(),
+        Charsets.UTF_8,
+    )
+    val loaded = repo2.load()
+    assertEquals("1.0", loaded.quotes["ins_a"]?.auto?.get("2026-01-01"))
+    assertNull(loaded.quotes["ins_a"]?.failedSource)
+    assertNull(loaded.quotes["ins_a"]?.failedReason)
+  }
+
   /** The pre-rename price-cache.json is renamed into place on the first load. */
   @Test
   fun `legacy cache file is migrated once`() = runBlocking {

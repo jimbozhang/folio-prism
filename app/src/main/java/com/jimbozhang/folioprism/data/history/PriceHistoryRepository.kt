@@ -28,6 +28,10 @@ class PriceHistoryRepository(
     // unchanged, so no migration is needed.
     prettyPrint = true
     encodeDefaults = true
+    // Optional state (retry backoff, failure records) is only written when set:
+    // a series without failures must not carry a wall of `"failedSource": null`
+    // lines. Files written by older versions with explicit nulls still decode.
+    explicitNulls = false
     ignoreUnknownKeys = true
   }
 

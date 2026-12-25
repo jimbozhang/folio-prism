@@ -102,9 +102,20 @@ class HistoricalPriceService(
   /**
    * Fetches whatever holding windows of [data] are not covered yet, up to [today]. Instruments with
    * no price source (cash, manual, unknown) are skipped with a log line; covered instruments cost
-   * nothing. Returns the updated history and per-instrument logs.
+   * nothing. Returns the updated history and per-instrument logs. [onProgress] receives a line per
+   * instrument as the run advances, so a long or stalled maintenance is observable while it runs —
+   * the returned logs only surface at the very end.
+   *
+   * [force] bypasses the persisted retry backoff: an explicit user-triggered refresh must probe
+   * every uncovered instrument even inside a window armed by an earlier failure, otherwise the
+   * backoff would silence the source for up to [retryCapMs] with no way to ask for a retry.
    */
-  suspend fun maintain(data: PortfolioData, today: LocalDate): HistoryMaintenanceResult {
+  suspend fun maintain(
+      data: PortfolioData,
+      today: LocalDate,
+      onProgress: (String) -> Unit = {},
+      force: Boolean = false,
+  ): HistoryMaintenanceResult {
     val logs = mutableListOf<String>()
     var history = snapshot()
     var changed = false
@@ -113,6 +124,7 @@ class HistoricalPriceService(
     data.instruments.forEach { instrument ->
       val instrumentWindows = windows[instrument.id] ?: return@forEach
       val source = route(instrument)
+      onProgress("maintain ${instrument.code}: route=${source.name}")
       when (source) {
         HistorySource.CASH -> return@forEach
         HistorySource.MANUAL -> {
@@ -133,13 +145,10 @@ class HistoricalPriceService(
         // Every window is stored: drop any stale failure records so they
         // cannot suppress a later genuine refetch.
         val current = history.quotes[instrument.id]
-        if (current != null && (current.lastFailedAtMs != null || current.retryUntilMs != null)) {
+        if (current != null && hasFailureRecord(current)) {
           history =
               history.copy(
-                  quotes =
-                      history.quotes +
-                          (instrument.id to
-                              current.copy(lastFailedAtMs = null, retryUntilMs = null))
+                  quotes = history.quotes + (instrument.id to current.clearingFailureRecord())
               )
           changed = true
         }
@@ -147,7 +156,7 @@ class HistoricalPriceService(
         return@forEach
       }
 
-      if (inRetryBackoff(instrument.id, history)) {
+      if (!force && inRetryBackoff(instrument.id, history, source.name)) {
         logs += "history backoff: ${instrument.code}"
         return@forEach
       }
@@ -179,7 +188,7 @@ class HistoricalPriceService(
               fetchedSource = series.source
               logs += "history ok: ${instrument.code} (${series.source})"
             }
-            .onFailure { if (failure == null) failure = it.message }
+            .onFailure { if (failure == null) failure = it.message ?: it::class.simpleName }
       }
 
       val stillUncovered = uncovered.filterNot { isCovered(history.quotes[instrument.id], it) }
@@ -197,6 +206,8 @@ class HistoricalPriceService(
                               newFailureRecord(
                                   history.quotes[instrument.id] ?: PriceSeries(),
                                   clockMs(),
+                                  source.name,
+                                  failure,
                               ))
               )
           changed = true
@@ -216,6 +227,9 @@ class HistoricalPriceService(
                               newFailureRecord(
                                   history.quotes[instrument.id] ?: PriceSeries(),
                                   clockMs(),
+                                  source.name,
+                                  "answered but still uncovered (data ends " +
+                                      "${maxHistoryDate(history.quotes[instrument.id])})",
                               ))
               )
           changed = true
@@ -229,13 +243,10 @@ class HistoricalPriceService(
           // is not suppressed by a stale record.
           lastFailedAt.remove(instrument.id)
           val current = history.quotes[instrument.id]
-          if (current != null && (current.lastFailedAtMs != null || current.retryUntilMs != null)) {
+          if (current != null && hasFailureRecord(current)) {
             history =
                 history.copy(
-                    quotes =
-                        history.quotes +
-                            (instrument.id to
-                                current.copy(lastFailedAtMs = null, retryUntilMs = null))
+                    quotes = history.quotes + (instrument.id to current.clearingFailureRecord())
                 )
             changed = true
           }
@@ -351,25 +362,49 @@ class HistoricalPriceService(
 
   /**
    * True when [instrumentId] failed a recent fetch (in-memory) or carries a persisted escalating
-   * retry window, so it should not be retried yet.
+   * retry window armed by [routeLabel], so it should not be retried yet. A window armed under a
+   * different route — or by an older app version, which recorded no label — is stale: it must not
+   * suppress a fetch that now goes to another source (e.g. a bond rerouted from tencent to
+   * eastmoney would otherwise stay quiet until the old window expired).
    */
-  private fun inRetryBackoff(instrumentId: String, history: PriceHistoryData): Boolean {
+  private fun inRetryBackoff(
+      instrumentId: String,
+      history: PriceHistoryData,
+      routeLabel: String,
+  ): Boolean {
     val failedAt = lastFailedAt[instrumentId]
     if (failedAt != null && clockMs() - failedAt < failureBackoffMs) return true
-    val retryUntil = history.quotes[instrumentId]?.retryUntilMs?.toLongOrNull() ?: return false
+    val series = history.quotes[instrumentId] ?: return false
+    val retryUntil = series.retryUntilMs?.toLongOrNull() ?: return false
+    if (series.failedSource != routeLabel) return false
     return clockMs() < retryUntil
   }
 
   /**
    * The stored failure record after a fetch that failed or could not cover the windows: [prev]'s
-   * lastFailedAtMs is updated to now, and a REPEATED record arms an escalating retry window in
-   * [PriceSeries.retryUntilMs] — doubling from retryBaseMs on each consecutive failure, capped at
-   * retryCapMs. The first record arms no window: the next start still retries once, so a transient
-   * failure self-heals without a full day of quiet.
+   * lastFailedAtMs is updated to now and labelled with [routeLabel], and a REPEATED record under
+   * the same route arms an escalating retry window in [PriceSeries.retryUntilMs] — doubling from
+   * retryBaseMs on each consecutive failure, capped at retryCapMs. The first record arms no window:
+   * the next start still retries once, so a transient failure self-heals without a full day of
+   * quiet. A record from another route (or an unlabelled one from an older version) does not carry
+   * its escalation window over: the failure starts a fresh ladder. [reason] is persisted as
+   * [PriceSeries.failedReason] so a failure observed on the device can be read from the stored
+   * history without logcat.
    */
-  private fun newFailureRecord(prev: PriceSeries, nowMs: Long): PriceSeries {
-    if (prev.lastFailedAtMs == null) {
-      return prev.copy(lastFailedAtMs = nowMs.toString())
+  private fun newFailureRecord(
+      prev: PriceSeries,
+      nowMs: Long,
+      routeLabel: String,
+      reason: String,
+  ): PriceSeries {
+    val stale = prev.failedSource != routeLabel
+    if (prev.lastFailedAtMs == null || stale) {
+      return prev.copy(
+          lastFailedAtMs = nowMs.toString(),
+          retryUntilMs = null,
+          failedSource = routeLabel,
+          failedReason = reason,
+      )
     }
     val prevWindowMs =
         prev.retryUntilMs?.toLongOrNull()?.minus(prev.lastFailedAtMs.toLongOrNull() ?: 0L) ?: 0L
@@ -377,8 +412,18 @@ class HistoricalPriceService(
     return prev.copy(
         lastFailedAtMs = nowMs.toString(),
         retryUntilMs = (nowMs + nextWindowMs).toString(),
+        failedSource = routeLabel,
+        failedReason = reason,
     )
   }
+
+  /** Any persisted failure marker: a recorded failure, an armed window, or a route label. */
+  private fun hasFailureRecord(series: PriceSeries): Boolean =
+      series.lastFailedAtMs != null || series.retryUntilMs != null || series.failedSource != null
+
+  /** The series with every failure marker dropped. */
+  private fun PriceSeries.clearingFailureRecord(): PriceSeries =
+      copy(lastFailedAtMs = null, retryUntilMs = null, failedSource = null, failedReason = null)
 
   private fun maxHistoryDate(series: PriceSeries?): LocalDate? =
       seriesDates(series ?: PriceSeries()).maxOrNull()
@@ -397,11 +442,30 @@ class HistoricalPriceService(
               fetchEastMoneyKline(instrument, from, to)
             } catch (e: CancellationException) {
               throw e
+            } catch (e: EmptySourceResponse) {
+              // Eastmoney answered: no exchange listing for this code. An OTC bond fund's
+              // NAV comes from the fund API; if that also answers empty, fall to the
+              // tencent kline for whatever sparse data that source has.
+              try {
+                fetchFundHistory(instrument, from, to)
+              } catch (e2: CancellationException) {
+                throw e2
+              } catch (e2: EmptySourceResponse) {
+                fetchTencentHistory(instrument, from, to)
+              }
             } catch (e: Exception) {
-              // Eastmoney unreachable or empty for this code: fall
-              // back to the tencent kline so the bond still gets
-              // whatever sparse data that source has.
-              fetchTencentHistory(instrument, from, to)
+              // Network or parse failure: never fall through to the fund API here. Its
+              // namespace collides with exchange codes (019838 is both a bond and an
+              // unrelated fund), so a failure would book the wrong instrument's NAV.
+              // The tencent kline is the only safe fallback; if it also fails, surface the
+              // eastmoney error and let maintain() record the failure for retry.
+              try {
+                fetchTencentHistory(instrument, from, to)
+              } catch (e2: CancellationException) {
+                throw e2
+              } catch (e2: Exception) {
+                throw e
+              }
             }
         HistorySource.US_SINA -> fetchSinaUsHistory(instrument, from, to)
         HistorySource.GOLD_SINA -> fetchSinaGoldHistory(from, to)
@@ -435,9 +499,15 @@ class HistoricalPriceService(
     }
     return when {
       instrument.code.equals("AU9999", ignoreCase = true) -> HistorySource.GOLD_SINA
-      sixDigits.matches(instrument.code) &&
-          (instrument.categoryId == CategoryIds.CN_BOND || onExchange.matches(instrument.code)) ->
+      // Exchange-listed codes (ETFs, LOFs, Shenzhen bonds): the tencent kline has them.
+      sixDigits.matches(instrument.code) && onExchange.matches(instrument.code) ->
           HistorySource.TENCENT
+      // Bond-category codes without an explicit source. Exchange bonds (e.g. 019838) have almost
+      // no history on the tencent kline — the same gap the explicit "bond" source fixes — so they
+      // go to eastmoney. An OTC bond fund (e.g. 006961) has no exchange listing: its eastmoney
+      // kline comes back empty and the fetch chain falls through to the fund NAV.
+      sixDigits.matches(instrument.code) && instrument.categoryId == CategoryIds.CN_BOND ->
+          HistorySource.EASTMONEY_KLINE
       sixDigits.matches(instrument.code) -> HistorySource.FUND
       usTicker.matches(instrument.code) -> HistorySource.US_SINA
       fiveDigits.matches(instrument.code) -> HistorySource.TENCENT
@@ -468,7 +538,7 @@ class HistoricalPriceService(
       val date = Instant.ofEpochMilli(timestamp).atZone(chinaZone).toLocalDate()
       if (!date.isBefore(from) && !date.isAfter(to)) prices[date] = nav
     }
-    if (prices.isEmpty()) error("no fund NAV in range")
+    if (prices.isEmpty()) throw EmptySourceResponse("no fund NAV in range")
     return HistoricalSeries(prices, "eastmoney fund history")
   }
 
@@ -494,7 +564,8 @@ class HistoricalPriceService(
             "&end=${to.format(DateTimeFormatter.BASIC_ISO_DATE)}"
     val root = parseObject(getWithRetry(url))
     val klines =
-        root.obj("data")?.let { it["klines"] } as? JsonArray ?: error("kline array missing")
+        root.obj("data")?.let { it["klines"] } as? JsonArray
+            ?: throw EmptySourceResponse("kline array missing")
     val prices = linkedMapOf<LocalDate, BigDecimal>()
     klines.forEach { element ->
       val row = (element as? JsonPrimitive)?.content ?: return@forEach
@@ -505,7 +576,7 @@ class HistoricalPriceService(
       val close = parts[2].toBigDecimalOrNull() ?: return@forEach
       if (!date.isBefore(from) && !date.isAfter(to)) prices[date] = close
     }
-    if (prices.isEmpty()) error("no eastmoney kline in range")
+    if (prices.isEmpty()) throw EmptySourceResponse("no eastmoney kline in range")
     return HistoricalSeries(prices, "eastmoney kline ($secid)")
   }
 
@@ -650,6 +721,14 @@ class HistoricalPriceService(
   private fun parseObject(text: String): JsonObject =
       runCatching { json.parseToJsonElement(text).jsonObject }
           .getOrElse { error("JSON parse failed: ${it.message}") }
+
+  /**
+   * A source answered the request but has no rows for this code. Distinct from a network failure:
+   * only an empty answer may justify falling through to another source. Fund codes collide with
+   * exchange codes (019838 is both a bond and an unrelated fund), so falling through on a network
+   * failure would book the wrong instrument's NAV.
+   */
+  private class EmptySourceResponse(message: String) : Exception(message)
 
   private enum class HistorySource {
     CASH,

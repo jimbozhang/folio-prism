@@ -126,7 +126,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  /** Settings-page force refresh: re-requests every source, ignoring the price freeze rules. */
+  /**
+   * Settings-page force refresh: re-requests every source, ignoring the price freeze rules. Also
+   * runs price-history maintenance with the retry backoff bypassed, so a user-triggered refresh
+   * probes every uncovered instrument even inside a window armed by an earlier failure.
+   */
   fun forceRefreshQuotes() {
     viewModelScope.launch {
       val current = _state.value
@@ -138,6 +142,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = AppUiState.LoadingQuotes
       }
       fetchQuotes(data, force = true)
+      startMaintenance(data, force = true)
     }
   }
 
@@ -170,12 +175,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
    * covered yet and stores them. Charts never fetch — they read the maintained history — so a
    * maintenance completion rebuilds the currently shown range if one exists.
    */
-  private fun startMaintenance(data: PortfolioData) {
+  private fun startMaintenance(data: PortfolioData, force: Boolean = false) {
     maintenanceJob?.cancel()
     maintenanceJob = viewModelScope.launch {
+      android.util.Log.d(
+          "FolioPrismHistory",
+          "maintenance start: ${data.instruments.size} instruments" +
+              if (force) " (forced)" else "",
+      )
+      // A swallowed exception here would leave maintenance silently dead: log it.
       val result =
-          runCatching { historicalService.maintain(data, LocalDate.now()) }.getOrNull()
-              ?: return@launch
+          runCatching {
+                historicalService.maintain(
+                    data,
+                    LocalDate.now(),
+                    force = force,
+                    onProgress = { line -> android.util.Log.d("FolioPrismHistory", line) },
+                )
+              }
+              .onFailure { android.util.Log.e("FolioPrismHistory", "maintenance failed", it) }
+              .getOrNull() ?: return@launch
       android.util.Log.d(
           "FolioPrismHistory",
           "maintenance logs=${result.logs.joinToString(" | ")}",

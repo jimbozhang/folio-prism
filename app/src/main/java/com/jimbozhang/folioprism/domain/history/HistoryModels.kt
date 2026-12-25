@@ -30,6 +30,21 @@ data class PriceSeries(
      * (the in-memory backoff alone is wiped on every start). Null: no recorded failure.
      */
     val lastFailedAtMs: String? = null,
+    /**
+     * The route label of the history source that armed [retryUntilMs]. A record armed under a
+     * different route — e.g. by the old tencent routing before bond-category codes moved to
+     * eastmoney — must not suppress a fetch that now goes elsewhere, so a mismatched label makes
+     * the window stale and it is ignored (and re-armed with the current label on the next failure).
+     * Null on records written by older app versions: such windows are treated as stale once, then
+     * replaced by a labelled record.
+     */
+    val failedSource: String? = null,
+    /**
+     * Short reason for the failure that armed [lastFailedAtMs]: the exception message, or a note
+     * that the source answered but still could not cover the windows. Persisted so a failure on the
+     * device can be read from the stored history without logcat. Null: no recorded failure.
+     */
+    val failedReason: String? = null,
 )
 
 /** The whole maintained price history file, keyed by instrument id. */

@@ -520,6 +520,12 @@ object HistoryCalculator {
    * minus that day's flow, over that day's opening capital — the previous value plus the gross
    * inflow) is applied to the previous adjusted value. The adjusted line therefore only reflects
    * prices, dividends and fees.
+   *
+   * Dividend outflows are special: the value is only expected to drop by the dividend on the
+   * ex-date when the instrument's price actually reflects it (fund NAV). Each stream nets its
+   * outflow legs against the drop visible in its own values ([unreflectedDividends]); the total
+   * stream is blind to the source legs (internal dividend transfers cancel there), so it offsets
+   * only the money the position-level verdicts left unreflected.
    */
   private fun adjustedCurve(
       curve: List<DailyPortfolioValue>,
@@ -527,31 +533,50 @@ object HistoryCalculator {
       categoryIds: List<String>,
   ): List<DailyPortfolioValue> {
     val flowByDate = dailyFlows.associateBy { it.date }
-    val total =
-        adjustStream(
-            values = curve.map { it.totalCny },
-            flows = curve.map { flowByDate[it.date]?.netTotal ?: BigDecimal.ZERO },
-            inflows = curve.map { flowByDate[it.date]?.totalInflow ?: BigDecimal.ZERO },
-        )
     val categories = categoryIds.associateWith { categoryId ->
+      val values = curve.map { it.categoryValues[categoryId] }
+      val dividends = curve.map {
+        dividendOutflow(flowByDate[it.date]?.dividendByCategory?.get(categoryId))
+      }
       adjustStream(
-          values = curve.map { it.categoryValues[categoryId] },
+          values = values,
           flows = curve.map { flowByDate[it.date]?.netFor(categoryId) ?: BigDecimal.ZERO },
           inflows =
               curve.map {
                 flowByDate[it.date]?.categoryInflows?.get(categoryId) ?: BigDecimal.ZERO
               },
+          dividends = unreflectedDividends(values, dividends),
       )
     }
     val positionKeys = linkedSetOf<PositionKey>()
     curve.forEach { positionKeys += it.positionValues.keys }
+    val positionUnreflected = positionKeys.associateWith { key ->
+      val values = curve.map { it.positionValues[key] }
+      val dividends = curve.map {
+        dividendOutflow(flowByDate[it.date]?.dividendByPosition?.get(key))
+      }
+      unreflectedDividends(values, dividends)
+    }
     val positionStreams = positionKeys.associateWith { key ->
       adjustStream(
           values = curve.map { it.positionValues[key] },
           flows = curve.map { flowByDate[it.date]?.positionFlows?.get(key) ?: BigDecimal.ZERO },
           inflows = curve.map { flowByDate[it.date]?.positionInflows?.get(key) ?: BigDecimal.ZERO },
+          dividends = positionUnreflected.getValue(key),
       )
     }
+    val total =
+        adjustStream(
+            values = curve.map { it.totalCny },
+            flows = curve.map { flowByDate[it.date]?.netTotal ?: BigDecimal.ZERO },
+            inflows = curve.map { flowByDate[it.date]?.totalInflow ?: BigDecimal.ZERO },
+            dividends =
+                curve.indices.map { day ->
+                  positionUnreflected.values.fold(BigDecimal.ZERO) { acc, list ->
+                    acc.add(list[day])
+                  }
+                },
+        )
     return curve.mapIndexed { index, point ->
       DailyPortfolioValue(
           date = point.date,
@@ -568,11 +593,16 @@ object HistoryCalculator {
    * first positive value; missing (null) days are kept as gaps and do not change the running index.
    * Each day's growth divides by its opening capital — the previous value plus that day's gross
    * inflow — so a day pushing money through a near-empty balance cannot explode the percentage.
+   *
+   * [dividends] carries the day's dividend money that never showed up as a value drop (see
+   * [unreflectedDividends]); subtracting it keeps a coupon whose price did not drop (clean-price
+   * bonds, missing history) out of the market return.
    */
   private fun adjustStream(
       values: List<BigDecimal?>,
       flows: List<BigDecimal>,
       inflows: List<BigDecimal>,
+      dividends: List<BigDecimal>,
   ): List<BigDecimal?> {
     var previous: BigDecimal? = null
     var index: BigDecimal? = null
@@ -587,6 +617,7 @@ object HistoryCalculator {
                   value
                       .subtract(previous)
                       .subtract(flows[day])
+                      .subtract(dividends[day])
                       .divide(previous.add(inflows[day]), RATIO_SCALE, RoundingMode.HALF_UP)
               current.multiply(BigDecimal.ONE.add(growth))
             }
@@ -598,6 +629,35 @@ object HistoryCalculator {
       previous = value
       index?.setScale(2, RoundingMode.HALF_UP)
     }
+  }
+
+  /** The day's dividend outflow leg (positive), zero when the leg is absent or an inflow. */
+  private fun dividendOutflow(leg: BigDecimal?): BigDecimal =
+      if (leg != null && leg.signum() < 0) leg.negate() else BigDecimal.ZERO
+
+  /**
+   * Nets each day's dividend outflow against the value drop actually visible in the stream: max(0,
+   * outflow − drop), tracking the last non-null value so a missing day does not reset the
+   * comparison (same semantics as [adjustStream]'s growth). A fund's NAV drops by the dividend on
+   * the ex-date, so its outflow is fully reflected and contributes nothing; a coupon on a
+   * clean-price bond (or on a position whose history never loaded) never drops, so the whole
+   * outflow stays unreflected and keeps the coupon out of the market return.
+   */
+  private fun unreflectedDividends(
+      values: List<BigDecimal?>,
+      dividends: List<BigDecimal>,
+  ): List<BigDecimal> {
+    val result = MutableList(values.size) { BigDecimal.ZERO }
+    var previous: BigDecimal? = null
+    values.forEachIndexed { day, value ->
+      if (value == null) return@forEachIndexed
+      val prev = previous
+      previous = value
+      if (prev == null) return@forEachIndexed
+      val drop = prev.subtract(value).coerceAtLeast(BigDecimal.ZERO)
+      result[day] = dividends[day].subtract(drop).coerceAtLeast(BigDecimal.ZERO)
+    }
+    return result
   }
 
   /**

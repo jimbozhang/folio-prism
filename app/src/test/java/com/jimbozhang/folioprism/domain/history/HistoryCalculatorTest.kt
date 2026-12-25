@@ -260,6 +260,108 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun dividendWithoutPriceDropDoesNotSpikeTheAdjustedCurve() {
+    // Mirrors the bond-fund coupon: the dividend leaves the fund's category
+    // into cash on 01-10, but the fund's price never drops that day (clean
+    // price trading, or the history around the ex-date never loaded).
+    // Subtracting the full flow would book the coupon as a one-day market
+    // gain on the category, the fund position and the total alike.
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    val cash = result.adjustedCurve.map { it.categoryValues[CategoryIds.CASH] }
+    val total = result.adjustedCurve.map { it.totalCny }
+    assertDecimal("100", growth[9])
+    assertDecimal("1000", cash[9])
+    assertDecimal("1100", total[9])
+    // No other day moves either: the only lift is the fund's 10 -> 12 price
+    // move on 01-31.
+    assertTrue(growth.take(30).all { it != null && it.compareTo(bd("100")) == 0 })
+    assertTrue(cash.all { it != null && it.compareTo(bd("1000")) == 0 })
+    assertTrue(total.take(30).all { it != null && it.compareTo(bd("1100")) == 0 })
+    assertDecimal("120", growth.last())
+    // P&L is untouched by the chart fix: the dividend is still fund income.
+    val growthPnl = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
+    assertDecimal("120", growthPnl.pnlCny)
+  }
+
+  @Test
+  fun dividendWithMatchingPriceDropStaysFlat() {
+    // A fund's NAV drops by the dividend on the ex-date (10 shares, 10 -> 9,
+    // dividend 10). The drop is real value leaving the position and is already
+    // visible in the value, so it must NOT be treated as an unreflected
+    // coupon: the adjusted curves stay flat through the day.
+    val droppingHistory =
+        PriceHistoryData(
+            quotes =
+                mapOf(
+                    FUND to
+                        PriceSeries(
+                            auto =
+                                mapOf(
+                                    "2026-01-01" to "10",
+                                    "2026-01-10" to "9",
+                                    "2026-01-31" to "9",
+                                )
+                        )
+                )
+        )
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("10"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), droppingHistory, emptyMap(), from, to)
+
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    val total = result.adjustedCurve.map { it.totalCny }
+    assertTrue(growth.all { it != null && it.compareTo(bd("100")) == 0 })
+    assertTrue(total.all { it != null && it.compareTo(bd("1100")) == 0 })
+  }
+
+  @Test
+  fun withdrawnDividendDoesNotSpikeTheAdjustedTotal() {
+    // The dividend is booked and immediately withdrawn (source FUND, no
+    // destination): the money never shows up in the value, so the whole
+    // outflow stays unreflected and the adjusted total stays flat through the
+    // day instead of spiking.
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = null,
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+                immediateExternalWithdrawal = true,
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+
+    val total = result.adjustedCurve.map { it.totalCny }
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    assertDecimal("1100", total[9])
+    assertDecimal("100", growth[9])
+    assertTrue(total.take(30).all { it != null && it.compareTo(bd("1100")) == 0 })
+    assertTrue(growth.take(30).all { it != null && it.compareTo(bd("100")) == 0 })
+  }
+
+  @Test
   fun curveCarriesPerPositionValues() {
     val result = HistoryCalculator.build(data(baseEvents()), history(), emptyMap(), from, to)
     val cash = PositionKey(INST_A, CASH_CNY)
