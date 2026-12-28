@@ -13,11 +13,11 @@ sealed class Event {
   abstract val date: String
 
   companion object {
-    private const val ID_LENGTH = 7
+    private const val ID_LENGTH = 4
 
     /**
-     * A short event id for newly created events: seven random uppercase letters ("KQXZRTM"),
-     * resampled until no existing event uses it.
+     * A short event id for newly created events: four random uppercase letters ("KQXZ"), resampled
+     * until no existing event uses it.
      */
     fun newId(events: List<Event>, random: Random = Random): String {
       val existing = events.mapTo(mutableSetOf()) { it.id }

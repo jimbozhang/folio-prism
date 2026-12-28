@@ -15,9 +15,9 @@ class EventIdTest {
   private fun evt(id: String): Event = opening(ref(INST_A, GROWTH), amount = "1").copy(id = id)
 
   @Test
-  fun idIsSevenUppercaseLetters() {
+  fun idIsFourUppercaseLetters() {
     val id = Event.newId(emptyList())
-    assertTrue(Regex("^[A-Z]{7}$").matches(id))
+    assertTrue(Regex("^[A-Z]{4}$").matches(id))
   }
 
   @Test
@@ -38,6 +38,6 @@ class EventIdTest {
 
     val second = Event.newId(listOf(evt(first)), Random(seed))
     assertNotEquals(first, second)
-    assertTrue(Regex("^[A-Z]{7}$").matches(second))
+    assertTrue(Regex("^[A-Z]{4}$").matches(second))
   }
 }
