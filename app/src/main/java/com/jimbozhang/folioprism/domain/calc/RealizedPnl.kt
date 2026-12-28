@@ -13,6 +13,7 @@ import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.category
+import com.jimbozhang.folioprism.domain.model.categoryOf
 import com.jimbozhang.folioprism.domain.model.instrument
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -26,7 +27,10 @@ data class RealizedPnl(val amount: BigDecimal, val cost: BigDecimal, val pct: Bi
 
 /**
  * Replays the ledger with a moving average cost book (quantity plus acquisition cost per position)
- * and reports the realized P&L of every transfer whose out leg is an asset rather than cash.
+ * and reports the realized P&L of every transfer whose out leg is an asset rather than cash and
+ * whose legs sit in different categories: a move inside one category (e.g. dividend fund to
+ * dividend fund, or the same fund between accounts) keeps the owner's exposure in the same bucket,
+ * so it is a rebalance rather than a profit-taking and books nothing.
  *
  * Cost rules per event kind, mirroring [EventReplay] so the book stays consistent with the
  * quantities:
@@ -145,7 +149,7 @@ object RealizedPnlCalculator {
 
   /**
    * Removes the disposed quantity from the out leg's cost book and records the realized P&L when
-   * the leg is an asset carrying a price.
+   * the leg is an asset carrying a price and the transfer leaves its category.
    */
   private fun applyOutLeg(
       data: PortfolioData,
@@ -163,6 +167,13 @@ object RealizedPnlCalculator {
 
     val price = event.fromPrice ?: return
     if (!isAsset(data, event.from)) return
+    // Same-category move (dividend fund to dividend fund, or the same fund
+    // between accounts): the exposure stays in one bucket, so this is a
+    // rebalance rather than a profit-taking. The cost book still moves; only
+    // the realized entry is skipped.
+    val fromCategory = data.categoryOf(event.from.instrumentId)
+    val toCategory = data.categoryOf(event.to.instrumentId)
+    if (fromCategory != null && fromCategory.id == toCategory?.id) return
     val proceeds = event.fromQuantity.multiply(price)
     val amount = proceeds.subtract(removed)
     val pct =

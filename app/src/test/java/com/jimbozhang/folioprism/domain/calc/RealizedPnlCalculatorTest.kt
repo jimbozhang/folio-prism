@@ -95,7 +95,7 @@ class RealizedPnlCalculatorTest {
     val sell =
         transfer(
             usEquityRef,
-            usEquityRef,
+            cashRef,
             "200",
             "600",
             fromPrice = "3.00",
@@ -103,7 +103,7 @@ class RealizedPnlCalculatorTest {
         )
     val data =
         portfolio(
-            instruments = listOf(growth, usEquity),
+            instruments = listOf(cashCny, growth, usEquity),
             events = listOf(open, rebalance, sell),
         )
 
@@ -118,7 +118,7 @@ class RealizedPnlCalculatorTest {
   }
 
   @Test
-  fun `same instrument account move with a price books pnl and falls back for the basis`() {
+  fun `same instrument account move with a price books nothing under the same-category rule`() {
     val open = opening(growthRefA, quantity = "1000", price = "1.00")
     val move =
         transfer(
@@ -131,10 +131,30 @@ class RealizedPnlCalculatorTest {
         )
     val data = portfolio(instruments = listOf(growth), events = listOf(open, move))
 
-    val pnl = move.realized(data)!!
-    assertDecimal("150", pnl.amount)
-    assertDecimal("300", pnl.cost)
-    assertDecimal("0.50000000", pnl.pct)
+    // Both legs are growth-category, so the move is a rebalance within one
+    // bucket, not a profit-taking, even though it carries a price. The cost
+    // book still follows the quantity across accounts.
+    assertNull(move.realized(data))
+  }
+
+  @Test
+  fun `same category across different instruments books nothing`() {
+    val open = opening(growthRefA, quantity = "1000", price = "1.00")
+    val swap =
+        transfer(
+            growthRefA,
+            fundRef,
+            "400",
+            "400",
+            fromPrice = "2.00",
+            toPrice = "2.00",
+            date = "2026-02-01T00:00:00+08:00",
+        )
+    val data = portfolio(instruments = listOf(growth, fund), events = listOf(open, swap))
+
+    // growth and fund are both growth-category; a dividend-to-dividend style
+    // swap books no realized entry.
+    assertNull(swap.realized(data))
   }
 
   @Test

@@ -189,11 +189,10 @@ class RealizedStatsTest {
     val usSell =
         transfer(
             usEquityRef,
-            usEquityRef,
+            cashRef,
             "5",
             "5",
             fromPrice = "20.00",
-            toPrice = "20.00",
             date = "2026-03-01T00:00:00+08:00",
         )
     val data =
