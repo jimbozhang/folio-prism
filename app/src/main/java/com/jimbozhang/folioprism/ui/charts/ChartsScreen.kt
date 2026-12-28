@@ -37,8 +37,10 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Wallet
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -168,8 +170,8 @@ private enum class ChartType(
   CATEGORY_PNL("类别盈亏", Icons.Outlined.PieChart, needsHistory = true, usesRange = true),
   FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
   REBALANCE("调仓统计", Icons.Outlined.SwapVert, needsHistory = false, usesRange = true),
-  DIVIDENDS("分红统计", Icons.Outlined.Payments, needsHistory = false, usesRange = true),
-  REALIZED("止盈统计", Icons.AutoMirrored.Outlined.TrendingUp, needsHistory = false, usesRange = true),
+  DIVIDENDS("分红统计", Icons.Outlined.Wallet, needsHistory = false, usesRange = true),
+  REALIZED("止盈统计", Icons.Outlined.Payments, needsHistory = false, usesRange = true),
   INSTITUTIONS("机构分布", Icons.Outlined.AccountBalance, needsHistory = false, usesRange = false),
   CURRENCIES("币种分布", Icons.Outlined.CurrencyExchange, needsHistory = false, usesRange = false),
 }
@@ -224,6 +226,8 @@ private data class FlowRecord(
     /** Second line: direction · classification, plus the external label when set. */
     val contextLine: String,
     val note: String = "",
+    /** The event this record was built from; opens the event detail dialog. */
+    val eventId: String = "",
 )
 
 private data class DistributionRowData(
@@ -534,6 +538,9 @@ fun ChartsScreen(
                 data = data,
                 fxRates = quotes.fxRates,
                 range = range,
+                onViewRecord = { eventId ->
+                  viewingEvent = data.events.firstOrNull { it.id == eventId }
+                },
             )
 
         ChartType.REBALANCE ->
@@ -542,6 +549,9 @@ fun ChartsScreen(
                 range = range,
                 mergeRelays = data.settings.charts.mergeCashRelays,
                 onSetMergeRelays = onSetMergeRelays,
+                onViewRecord = { eventId ->
+                  viewingEvent = data.events.firstOrNull { it.id == eventId }
+                },
             )
 
         ChartType.DIVIDENDS ->
@@ -549,6 +559,9 @@ fun ChartsScreen(
                 stats = dividendStats,
                 range = range,
                 instrumentColors = dividendInstrumentColors,
+                onViewRecord = { eventId ->
+                  viewingEvent = data.events.firstOrNull { it.id == eventId }
+                },
             )
 
         ChartType.REALIZED ->
@@ -1140,6 +1153,7 @@ private fun LazyListScope.flowsContent(
     data: PortfolioData,
     fxRates: Map<String, BigDecimal>,
     range: DateRange,
+    onViewRecord: (String) -> Unit,
 ) {
   val inflow = monthly.fold(BigDecimal.ZERO) { acc, flow -> acc.add(flow.inflow) }
   val outflow = monthly.fold(BigDecimal.ZERO) { acc, flow -> acc.add(flow.outflow) }
@@ -1155,6 +1169,7 @@ private fun LazyListScope.flowsContent(
         data = data,
         fxRates = fxRates,
         range = range,
+        onViewRecord = onViewRecord,
     )
   }
 }
@@ -1168,6 +1183,7 @@ private fun FlowsMonthlyBlock(
     data: PortfolioData,
     fxRates: Map<String, BigDecimal>,
     range: DateRange,
+    onViewRecord: (String) -> Unit,
 ) {
   // Which month is expanded; reset whenever the range changes.
   var expandedId by remember(range) { mutableStateOf<String?>(null) }
@@ -1191,7 +1207,7 @@ private fun FlowsMonthlyBlock(
           onToggle = { expandedId = if (expanded) null else id },
       )
       if (expanded && flow.records.isNotEmpty()) {
-        ExternalFlowsCard(flow.records, fxRates)
+        ExternalFlowsCard(flow.records, fxRates, onViewRecord)
       }
     }
   }
@@ -1211,6 +1227,7 @@ private fun LazyListScope.dividendsContent(
     stats: DividendStats,
     range: DateRange,
     instrumentColors: Map<String, Color>,
+    onViewRecord: (String) -> Unit,
 ) {
   item { BigValueHeader(label = "区间分红合计", value = formatCashCny(stats.totalCny), color = FolioInk) }
   if (stats.count == 0) {
@@ -1265,6 +1282,7 @@ private fun LazyListScope.dividendsContent(
               )
             },
         total = stats.totalCny,
+        onViewRecord = onViewRecord,
     )
   }
   item {
@@ -1284,6 +1302,7 @@ private fun LazyListScope.dividendsContent(
               )
             },
         total = stats.totalCny,
+        onViewRecord = onViewRecord,
     )
   }
   item {
@@ -1311,6 +1330,7 @@ private fun LazyListScope.dividendsContent(
                 )
                 .filter { it.count > 0 },
         total = stats.totalCny,
+        onViewRecord = onViewRecord,
     )
   }
 }
@@ -1321,6 +1341,7 @@ private fun DividendBarsBlock(
     range: DateRange,
     rows: List<DividendBarRow>,
     total: BigDecimal,
+    onViewRecord: (String) -> Unit,
 ) {
   // Which row is expanded; reset whenever the range changes.
   var expandedId by remember(range) { mutableStateOf<String?>(null) }
@@ -1339,7 +1360,7 @@ private fun DividendBarsBlock(
             onToggle = { expandedId = if (expanded) null else row.id },
         )
         if (expanded && row.flows.isNotEmpty()) {
-          DividendFlowsCard(row.flows)
+          DividendFlowsCard(row.flows, onViewRecord)
         }
       }
     }
@@ -1420,7 +1441,7 @@ private fun DividendBarRowItem(
  * its paying instrument, destination account and CNY amount; immediately withdrawn ones are tagged.
  */
 @Composable
-private fun DividendFlowsCard(flows: List<DividendRecord>) {
+private fun DividendFlowsCard(flows: List<DividendRecord>, onViewRecord: (String) -> Unit) {
   val sorted = flows.sortedByDescending { it.date }
   Column(
       modifier =
@@ -1433,13 +1454,13 @@ private fun DividendFlowsCard(flows: List<DividendRecord>) {
       if (index > 0) {
         HorizontalDivider(color = FolioDivider)
       }
-      DividendFlowRowItem(record)
+      DividendFlowRowItem(record) { onViewRecord(record.eventId) }
     }
   }
 }
 
 @Composable
-private fun DividendFlowRowItem(record: DividendRecord) {
+private fun DividendFlowRowItem(record: DividendRecord, onView: () -> Unit) {
   val source =
       record.sourceInstrumentCode?.let { code -> "$code ${record.sourceInstrumentName}" }
           ?: record.sourceInstrumentName
@@ -1447,7 +1468,12 @@ private fun DividendFlowRowItem(record: DividendRecord) {
   val accountLine =
       record.destinationInstitutionName?.let { "入账 $it · ${record.destinationInstrumentName}" }
           ?: "立即转出"
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp)
+              .clickable(onClick = onView)
+  ) {
     // Three lines so long instrument names get the full width: the paying
     // instrument, the destination account (or 立即转出), then date and CNY
     // amount.
@@ -1491,7 +1517,11 @@ private fun DividendFlowRowItem(record: DividendRecord) {
  * CNY at the current rate, falling back to native when no FX is available.
  */
 @Composable
-private fun ExternalFlowsCard(records: List<FlowRecord>, fxRates: Map<String, BigDecimal>) {
+private fun ExternalFlowsCard(
+    records: List<FlowRecord>,
+    fxRates: Map<String, BigDecimal>,
+    onViewRecord: (String) -> Unit,
+) {
   val sorted = records.sortedByDescending { it.date }
   Column(
       modifier =
@@ -1504,17 +1534,26 @@ private fun ExternalFlowsCard(records: List<FlowRecord>, fxRates: Map<String, Bi
       if (index > 0) {
         HorizontalDivider(color = FolioDivider)
       }
-      ExternalFlowRowItem(record, fxRates)
+      ExternalFlowRowItem(record, fxRates) { onViewRecord(record.eventId) }
     }
   }
 }
 
 @Composable
-private fun ExternalFlowRowItem(record: FlowRecord, fxRates: Map<String, BigDecimal>) {
+private fun ExternalFlowRowItem(
+    record: FlowRecord,
+    fxRates: Map<String, BigDecimal>,
+    onView: () -> Unit,
+) {
   val amountCny =
       fxToCny(record.currency, fxRates)?.let { record.amount.multiply(it).toCnyAmount() }
   val noteSuffix = record.note.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp)
+              .clickable(onClick = onView)
+  ) {
     // Three lines so long names get the full width: the cash position (or
     // income source), the direction and context, then date and amount.
     Text(
@@ -1564,6 +1603,7 @@ private fun LazyListScope.rebalanceContent(
     range: DateRange,
     mergeRelays: Boolean,
     onSetMergeRelays: (Boolean) -> Unit,
+    onViewRecord: (String) -> Unit,
 ) {
   if (stats.count == 0) {
     item { EmptyBlock("所选区间内没有调仓（不同标的之间的转账）。") }
@@ -1596,10 +1636,24 @@ private fun LazyListScope.rebalanceContent(
   }
   item { RebalanceMonthlyChart(stats.months) }
   if (stats.categoryFlows.isNotEmpty()) {
-    item { RebalanceFlowBlock(flows = stats.categoryFlows, range = range, records = stats.records) }
+    item {
+      RebalanceFlowBlock(
+          flows = stats.categoryFlows,
+          range = range,
+          records = stats.records,
+          onViewRecord = onViewRecord,
+      )
+    }
   }
   if (stats.topPairs.isNotEmpty()) {
-    item { RebalancePairsBlock(pairs = stats.topPairs, range = range, records = stats.records) }
+    item {
+      RebalancePairsBlock(
+          pairs = stats.topPairs,
+          range = range,
+          records = stats.records,
+          onViewRecord = onViewRecord,
+      )
+    }
   }
   item { RebalanceMergeToggle(mergeRelays = mergeRelays, onSetMergeRelays = onSetMergeRelays) }
   item { RebalanceFootnote(stats, mergeRelays) }
@@ -1763,6 +1817,7 @@ private fun RebalanceFlowBlock(
     flows: List<RebalanceCategoryFlow>,
     range: DateRange,
     records: List<RebalanceRecord>,
+    onViewRecord: (String) -> Unit,
 ) {
   // Net flow per category: positive = net bought into the category,
   // negative = net sold out of it.
@@ -1806,6 +1861,7 @@ private fun RebalanceFlowBlock(
                     it.fromCategoryId == flow.categoryId || it.toCategoryId == flow.categoryId
                   },
               modifier = Modifier.padding(horizontal = 16.dp),
+              onViewRecord = onViewRecord,
           )
         }
       }
@@ -1922,6 +1978,7 @@ private fun RebalancePairsBlock(
     pairs: List<RebalancePair>,
     range: DateRange,
     records: List<RebalanceRecord>,
+    onViewRecord: (String) -> Unit,
 ) {
   // Which pair row is expanded; reset whenever the range changes.
   var expandedId by remember(range) { mutableStateOf<String?>(null) }
@@ -1968,9 +2025,11 @@ private fun RebalancePairsBlock(
         }
         if (expanded) {
           RebalanceFlowsCard(
-              records.filter {
-                it.fromCategoryId == pair.fromCategoryId && it.toCategoryId == pair.toCategoryId
-              }
+              flows =
+                  records.filter {
+                    it.fromCategoryId == pair.fromCategoryId && it.toCategoryId == pair.toCategoryId
+                  },
+              onViewRecord = onViewRecord,
           )
         }
       }
@@ -1983,7 +2042,11 @@ private fun RebalancePairsBlock(
  * first, with both instruments and the sold-leg CNY value.
  */
 @Composable
-private fun RebalanceFlowsCard(flows: List<RebalanceRecord>, modifier: Modifier = Modifier) {
+private fun RebalanceFlowsCard(
+    flows: List<RebalanceRecord>,
+    modifier: Modifier = Modifier,
+    onViewRecord: (String) -> Unit,
+) {
   val sorted = flows.sortedByDescending { it.date }
   Column(
       modifier =
@@ -1997,15 +2060,20 @@ private fun RebalanceFlowsCard(flows: List<RebalanceRecord>, modifier: Modifier 
       if (index > 0) {
         HorizontalDivider(color = FolioDivider)
       }
-      RebalanceFlowRowItem(record)
+      RebalanceFlowRowItem(record) { onViewRecord(record.eventId) }
     }
   }
 }
 
 @Composable
-private fun RebalanceFlowRowItem(record: RebalanceRecord) {
+private fun RebalanceFlowRowItem(record: RebalanceRecord, onView: () -> Unit) {
   val amount = record.outCny ?: record.inCny
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp)
+              .clickable(onClick = onView)
+  ) {
     // Three lines so both instruments get the full width: the sold leg,
     // the bought leg, then date and CNY amount.
     Text(
@@ -3585,6 +3653,7 @@ private fun categoryIcon(categoryId: String): ImageVector =
     when (categoryId) {
       CategoryIds.DIVIDEND -> Icons.Outlined.Savings
       CategoryIds.GROWTH -> Icons.AutoMirrored.Outlined.TrendingUp
+      CategoryIds.SATELLITE -> Icons.Outlined.SatelliteAlt
       CategoryIds.US_EQUITY -> Icons.Outlined.Public
       CategoryIds.US_BOND -> Icons.Outlined.AccountBalance
       CategoryIds.CN_BOND -> Icons.Outlined.Payments
@@ -3803,6 +3872,7 @@ private fun monthlyFlows(
                         event.counterpartyLabel?.let { append(" · 外部账户 ").append(it) }
                       },
                   note = event.note,
+                  eventId = event.id,
               )
       // Immediately-withdrawn income is a single record with no destination
       // (the money never entered the portfolio); the withdrawal still shows
@@ -3822,6 +3892,7 @@ private fun monthlyFlows(
                           event.externalAccountLabel?.let { append(" · 外部账户 ").append(it) }
                         },
                     note = event.note,
+                    eventId = event.id,
                 )
           }
       else -> Unit

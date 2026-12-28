@@ -25,6 +25,8 @@ data class DividendRecord(
     val destinationInstitutionName: String?,
     val destinationInstrumentName: String?,
     val withdrawn: Boolean,
+    /** The income event this record was built from; opens the event detail dialog. */
+    val eventId: String,
 )
 
 /** A named, aggregated slice of the dividend total. */
@@ -120,6 +122,7 @@ object DividendStatsCalculator {
                   // Whether the dividend was immediately paid out to an
                   // external account; such records carry no destination.
                   withdrawn = event.immediateExternalWithdrawal,
+                  eventId = event.id,
               )
         }
 
