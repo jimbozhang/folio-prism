@@ -5,31 +5,54 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
+/**
+ * The maintained price history of one instrument. [auto] holds daily closes fetched from the
+ * source, [manual] holds user-entered closes. The series is maintained across app starts: it covers
+ * every holding window of the instrument from opening to closing (or up to today while still held),
+ * so charts read from it instead of triggering fetches.
+ */
 @Serializable
-data class CachedSeries(
+data class PriceSeries(
     val auto: Map<String, String> = emptyMap(),
     val manual: Map<String, String> = emptyMap(),
     val lastAutoFetchAt: String? = null,
     val source: String? = null,
     /**
-     * Epoch millis until which this series must not be re-fetched: either a successful fetch proved
-     * the source has no data near the requested range end (e.g. a delisted or retired instrument),
-     * or consecutive fetch failures armed an escalating retry window — so the source is not chased
-     * on every app start. Null: no exhaustion record.
+     * Epoch millis until which this series must not be re-fetched, armed by consecutive fetch
+     * failures or by fetches that succeeded but could not cover the instrument's holding windows
+     * (e.g. a delisted instrument). The window doubles with each consecutive failure, capped, so a
+     * failing or incomplete source is probed at most once every few weeks instead of on every app
+     * start. Null: no retry record.
      */
-    val exhaustedUntilMs: String? = null,
+    val retryUntilMs: String? = null,
     /**
      * Epoch millis of the last failed fetch, persisted so the failure is not forgotten on restart
      * (the in-memory backoff alone is wiped on every start). Null: no recorded failure.
      */
     val lastFailedAtMs: String? = null,
+    /**
+     * The route label of the history source that armed [retryUntilMs]. A record armed under a
+     * different route — e.g. by the old tencent routing before bond-category codes moved to
+     * eastmoney — must not suppress a fetch that now goes elsewhere, so a mismatched label makes
+     * the window stale and it is ignored (and re-armed with the current label on the next failure).
+     * Null on records written by older app versions: such windows are treated as stale once, then
+     * replaced by a labelled record.
+     */
+    val failedSource: String? = null,
+    /**
+     * Short reason for the failure that armed [lastFailedAtMs]: the exception message, or a note
+     * that the source answered but still could not cover the windows. Persisted so a failure on the
+     * device can be read from the stored history without logcat. Null: no recorded failure.
+     */
+    val failedReason: String? = null,
 )
 
+/** The whole maintained price history file, keyed by instrument id. */
 @Serializable
-data class PriceCacheData(
+data class PriceHistoryData(
     val schemaVersion: Int = 1,
     val updatedAt: String = "",
-    val quotes: Map<String, CachedSeries> = emptyMap(),
+    val quotes: Map<String, PriceSeries> = emptyMap(),
 )
 
 data class DailyPortfolioValue(
@@ -72,13 +95,22 @@ data class DailyFlow(
     val totalInflow: BigDecimal = BigDecimal.ZERO,
     /**
      * The dividend part of the day's flows, positive = toward the category (or position).
-     * [dividendByCategory] is the dividend subset of [internalByCategory] (cross-category dividends
-     * only); [dividendByPosition] is the dividend subset of [positionFlows]. The chart's "exclude
-     * dividends" marker mode subtracts these legs, and also the part of the day's outflow that is a
-     * dividend transferred straight back out, so dividend pass-through days stay unmarked.
+     * [dividendByCategory] is the dividend subset of [internalByCategory] for cross-category
+     * dividends, plus the outflow leg of income withdrawn straight out — that leg rides in
+     * [externalByCategory] since the money leaves the portfolio; [dividendByPosition] is the
+     * dividend subset of [positionFlows]. The chart's "exclude dividends" marker mode subtracts
+     * these legs, and also the part of the day's outflow that is a dividend transferred straight
+     * back out, so dividend pass-through days stay unmarked.
      */
     val dividendByCategory: Map<String, BigDecimal> = emptyMap(),
     val dividendByPosition: Map<PositionKey, BigDecimal> = emptyMap(),
+    /**
+     * Dividend income withdrawn straight to an external account on this day, positive = amount
+     * withdrawn. The withdrawal itself rides in [externalByCategory] as an outflow; this total lets
+     * the chart's "exclude dividends" marker mode treat that outflow as dividend money leaving
+     * rather than capital, so the day stays unmarked.
+     */
+    val withdrawnOutflow: BigDecimal = BigDecimal.ZERO,
 ) {
   /** Net flow of one category, positive = into the category. */
   fun netFor(categoryId: String): BigDecimal =

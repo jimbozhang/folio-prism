@@ -45,7 +45,7 @@ object EventReplay {
         }
       }
 
-      is IncomeEvent -> add(positions, event.destination, event.amount)
+      is IncomeEvent -> event.destination?.let { add(positions, it, event.amount) }
 
       is ExpenseEvent -> event.position?.let { add(positions, it, event.amount.negate()) }
 

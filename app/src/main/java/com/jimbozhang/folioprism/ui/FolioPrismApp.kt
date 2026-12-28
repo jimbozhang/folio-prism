@@ -89,6 +89,7 @@ fun FolioPrismApp(viewModel: AppViewModel = viewModel()) {
             historyState = historyState,
             onLoadHistory = viewModel::loadHistory,
             onRefresh = viewModel::refreshQuotes,
+            onForceRefresh = viewModel::forceRefreshQuotes,
             onUpdateData = viewModel::updateData,
             onFetchQuote = viewModel::fetchQuoteFor,
             onLookupInstrumentName = viewModel::lookupInstrumentName,
@@ -106,6 +107,7 @@ private fun MainScaffold(
     historyState: HistoryUiState,
     onLoadHistory: (java.time.LocalDate, java.time.LocalDate) -> Unit,
     onRefresh: () -> Unit,
+    onForceRefresh: () -> Unit,
     onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
     onFetchQuote: (Instrument) -> Unit,
     onLookupInstrumentName: (Instrument, (String?) -> Unit) -> Unit,
@@ -163,6 +165,7 @@ private fun MainScaffold(
             historyState = historyState,
             onLoadHistory = onLoadHistory,
             onRefresh = onRefresh,
+            onUpdateData = onUpdateData,
         )
       }
       composable("transactions") {
@@ -177,6 +180,8 @@ private fun MainScaffold(
       composable("settings") {
         SettingsScreen(
             data = data,
+            isRefreshing = isRefreshing,
+            onForceRefresh = onForceRefresh,
             onUpdateData = onUpdateData,
             onLookupInstrumentName = onLookupInstrumentName,
             contentPadding = PaddingValues(0.dp),
@@ -212,6 +217,7 @@ private fun ChartsRoute(
     historyState: HistoryUiState,
     onLoadHistory: (java.time.LocalDate, java.time.LocalDate) -> Unit,
     onRefresh: () -> Unit,
+    onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
 ) {
   PullToRefreshBox(
       isRefreshing = isRefreshing,
@@ -223,6 +229,14 @@ private fun ChartsRoute(
         quotes = quotes,
         historyState = historyState,
         onLoadHistory = onLoadHistory,
+        onSetMergeRelays = { enabled ->
+          onUpdateData {
+            it.copy(
+                settings =
+                    it.settings.copy(charts = it.settings.charts.copy(mergeCashRelays = enabled))
+            )
+          }
+        },
         contentPadding = PaddingValues(0.dp),
     )
   }

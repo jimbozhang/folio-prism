@@ -5,15 +5,19 @@ import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
+import com.jimbozhang.folioprism.domain.model.IncomeKind
 import com.jimbozhang.folioprism.domain.model.OpeningEvent
 import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.positionRefs
 
+// The filter splits income into its two kinds; the event editor keeps a
+// single income type and lets the user pick the kind there.
 internal val eventTypeFilterOptions =
     listOf(
         "transfer" to "转账",
-        "income" to "利息/分红",
+        "interest" to "利息",
+        "dividend" to "分红",
         "external" to "外部",
         "expense" to "损耗",
         "opening" to "期初",
@@ -21,27 +25,29 @@ internal val eventTypeFilterOptions =
     )
 
 /**
- * Filter applied to the transaction list. Every dimension that is set must match; account and
- * instrument must match the SAME position reference, so a transfer whose two legs touch different
- * positions is not matched by a combination that no single leg satisfies.
+ * Filter applied to the transaction list. Type is single-choice; institution and instrument are
+ * multi-choice (an empty set means "all"). A position matches when its institution is among the
+ * selected ones AND its instrument is among the selected ones, on the SAME position reference, so a
+ * transfer whose two legs touch different positions is not matched by a combination that no single
+ * leg satisfies.
  */
 internal data class TransactionFilter(
     val type: String? = null,
-    val institutionId: String? = null,
-    val instrumentId: String? = null,
+    val institutionIds: Set<String> = emptySet(),
+    val instrumentIds: Set<String> = emptySet(),
 ) {
   val activeCount: Int
-    get() = listOfNotNull(type, institutionId, instrumentId).size
+    get() = (if (type != null) 1 else 0) + institutionIds.size + instrumentIds.size
 
   val isEmpty: Boolean
     get() = activeCount == 0
 
   fun matches(event: Event): Boolean {
-    if (type != null && event.typeKey() != type) return false
-    if (institutionId == null && instrumentId == null) return true
+    if (type != null && !typeMatches(event, type)) return false
+    if (institutionIds.isEmpty() && instrumentIds.isEmpty()) return true
     return event.filterRefs().any { ref ->
-      (institutionId == null || ref.institutionId == institutionId) &&
-          (instrumentId == null || ref.instrumentId == instrumentId)
+      (institutionIds.isEmpty() || ref.institutionId in institutionIds) &&
+          (instrumentIds.isEmpty() || ref.instrumentId in instrumentIds)
     }
   }
 }
@@ -65,4 +71,15 @@ internal fun Event.typeKey(): String =
       is ExpenseEvent -> "expense"
       is OpeningEvent -> "opening"
       is AdjustmentEvent -> "adjustment"
+    }
+
+/**
+ * Type filter matching. Besides the event types, the filter offers "interest" and "dividend", which
+ * target a single income kind.
+ */
+private fun typeMatches(event: Event, type: String): Boolean =
+    when (type) {
+      "interest" -> event is IncomeEvent && event.kind == IncomeKind.INTEREST
+      "dividend" -> event is IncomeEvent && event.kind == IncomeKind.DIVIDEND
+      else -> event.typeKey() == type
     }

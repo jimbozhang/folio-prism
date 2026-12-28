@@ -20,9 +20,10 @@ data class DividendRecord(
     val sourceInstrumentName: String,
     /** Code of the paying instrument; null when the dividend has no source. */
     val sourceInstrumentCode: String?,
-    val destinationInstitutionId: String,
-    val destinationInstitutionName: String,
-    val destinationInstrumentName: String,
+    /** Cash account receiving the dividend; null when immediately withdrawn. */
+    val destinationInstitutionId: String?,
+    val destinationInstitutionName: String?,
+    val destinationInstrumentName: String?,
     val withdrawn: Boolean,
 )
 
@@ -97,9 +98,11 @@ object DividendStatsCalculator {
           val sourceCategory = sourceInstrument?.let { ins ->
             data.settings.categories.firstOrNull { it.id == ins.categoryId }
           }
-          val destinationInstrument = data.instrument(event.destination.instrumentId)
+          val destinationInstrument = event.destination?.let { data.instrument(it.instrumentId) }
           val destinationInstitution =
-              data.institutions.firstOrNull { it.id == event.destination.institutionId }
+              event.destination?.let { ref ->
+                data.institutions.firstOrNull { it.id == ref.institutionId }
+              }
           records +=
               DividendRecord(
                   date = date,
@@ -109,15 +112,14 @@ object DividendStatsCalculator {
                   sourceInstrumentId = sourceInstrument?.id,
                   sourceInstrumentName = sourceInstrument?.name ?: NO_SOURCE,
                   sourceInstrumentCode = sourceInstrument?.code,
-                  destinationInstitutionId = event.destination.institutionId,
+                  destinationInstitutionId = event.destination?.institutionId,
                   destinationInstitutionName =
-                      destinationInstitution?.name ?: event.destination.institutionId,
+                      destinationInstitution?.name ?: event.destination?.institutionId,
                   destinationInstrumentName =
-                      destinationInstrument?.name ?: event.destination.instrumentId,
+                      destinationInstrument?.name ?: event.destination?.instrumentId,
                   // Whether the dividend was immediately paid out to an
-                  // external account. The flag is authoritative; the linked
-                  // id covers data written by older versions.
-                  withdrawn = event.immediateExternalWithdrawal || event.linkedEventId != null,
+                  // external account; such records carry no destination.
+                  withdrawn = event.immediateExternalWithdrawal,
               )
         }
 

@@ -258,32 +258,44 @@ class WebEventDraftTest {
     assertEquals(IncomeKind.INTEREST, income.kind)
     assertNull(income.source)
     assertEquals("CNY", income.currency)
-    assertNull(income.linkedEventId)
   }
 
   @Test
-  fun immediateWithdrawalCreatesLinkedExternal() {
+  fun immediateWithdrawalBuildsSingleRecordWithoutDestination() {
+    val draft =
+        WebEventDraft(
+            type = "income",
+            date = DATE1,
+            incomeKind = "dividend",
+            incomeHasSource = true,
+            sourceInstitutionId = INST_B,
+            sourceInstrumentId = FUND,
+            incomeAmount = "5",
+            immediateWithdrawal = true,
+            externalLabel = "银行卡",
+        )
+    val events = build(draft).getOrThrow()
+    assertEquals(1, events.size)
+    val income = events[0] as IncomeEvent
+    assertTrue(income.immediateExternalWithdrawal)
+    assertNull(income.destination)
+    // Withdrawn dividends carry a source, so the currency follows it.
+    assertEquals("CNY", income.currency)
+    assertEquals("银行卡", income.externalAccountLabel)
+  }
+
+  @Test
+  fun interestCannotBeImmediatelyWithdrawn() {
     val draft =
         WebEventDraft(
             type = "income",
             date = DATE1,
             incomeKind = "interest",
             incomeHasSource = false,
-            incomeInstitutionId = INST_A,
-            incomeInstrumentId = CASH_CNY,
             incomeAmount = "5",
             immediateWithdrawal = true,
-            externalLabel = "银行卡",
         )
-    val events = build(draft).getOrThrow()
-    assertEquals(2, events.size)
-    val income = events[0] as IncomeEvent
-    val external = events[1] as com.jimbozhang.folioprism.domain.model.ExternalEvent
-    assertEquals(external.id, income.linkedEventId)
-    assertEquals(ExternalDirection.OUT, external.direction)
-    assertEquals(ExternalClassification.CONSUMPTION, external.classification)
-    assertEquals("收益转出", external.note)
-    assertEquals("银行卡", external.counterpartyLabel)
+    assertEquals("利息不支持立即转出", failure(draft))
   }
 
   @Test

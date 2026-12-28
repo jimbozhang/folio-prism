@@ -6,12 +6,10 @@ sealed interface HistoryUiState {
   data object Idle : HistoryUiState
 
   /**
-   * A history load is in flight. [message] describes what is actually happening right now (e.g.
-   * waiting on the network) so the user is never told we are "fetching" when we are only computing
-   * from cache. It is null when no wording is needed (fast in-memory compute) — the UI then shows
-   * only the spinner.
+   * A history computation is in flight. It never touches the network (that is the maintenance job's
+   * role), so the UI shows only the spinner.
    */
-  data class Loading(val message: String? = null) : HistoryUiState
+  data object Loading : HistoryUiState
 
   data class Ready(val result: HistoryResult) : HistoryUiState
 

@@ -246,7 +246,12 @@ private fun incomeRows(data: PortfolioData, event: IncomeEvent): List<DetailRow>
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("类型", if (event.kind == IncomeKind.DIVIDEND) "现金分红" else "利息")
   rows += DetailRow("来源", event.source?.let { positionLabel(data, it) } ?: "外部")
-  rows += DetailRow("入账", positionLabel(data, event.destination))
+  rows +=
+      DetailRow(
+          "入账",
+          event.destination?.let { positionLabel(data, it) }
+              ?: if (event.immediateExternalWithdrawal) "已转出" else "未知",
+      )
   rows += DetailRow("金额", formatCashNative(event.amount, event.currency))
   rows +=
       DetailRow(

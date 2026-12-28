@@ -36,6 +36,16 @@ interface WebApi {
    */
   suspend fun replaceData(rawJson: String): WriteResult
 
+  /** Raw price-history file text, or null when it does not exist. */
+  suspend fun priceHistory(): String?
+
+  /**
+   * Replaces the price-history file with [rawJson]. The text must decode with the app's price
+   * history schema (strict, unknown keys rejected); only then is the on-device file replaced and
+   * the app's in-memory history snapshot invalidated.
+   */
+  suspend fun replacePriceHistory(rawJson: String): WriteResult
+
   /**
    * Saves an uploaded APK into the data directory next to the data file so the phone can install a
    * newer build from the workbench. [fileName] is the client-chosen name; [source] is the raw

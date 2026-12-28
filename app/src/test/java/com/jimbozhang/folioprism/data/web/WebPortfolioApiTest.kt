@@ -1,5 +1,6 @@
 package com.jimbozhang.folioprism.data.web
 
+import com.jimbozhang.folioprism.data.history.PriceHistoryRepository
 import com.jimbozhang.folioprism.data.json.PortfolioJson
 import com.jimbozhang.folioprism.data.store.PortfolioRepository
 import com.jimbozhang.folioprism.domain.CASH_CNY
@@ -193,24 +194,27 @@ class WebPortfolioApiTest {
   }
 
   @Test
-  fun deleteIncomeRemovesLinkedExternal() {
+  fun withdrawnIncomeIsStoredAsSingleRecord() {
     val env = environment()
     val draft =
         WebEventDraft(
             type = "income",
             date = "2026-11-19 10:00",
-            incomeKind = "interest",
-            incomeHasSource = false,
-            incomeInstitutionId = INST_A,
-            incomeInstrumentId = CASH_CNY,
+            incomeKind = "dividend",
+            incomeHasSource = true,
+            sourceInstitutionId = INST_A,
+            sourceInstrumentId = FUND,
             incomeAmount = "5",
             immediateWithdrawal = true,
         )
     val created = runBlocking { env.api.createEvent(body(draft)) }
     assertTrue(created is WriteResult.Ok)
-    assertEquals(4, env.repository.data.value!!.events.size)
+    // A withdrawn dividend is a single record: no linked external event.
+    assertEquals(3, env.repository.data.value!!.events.size)
 
     val income = env.repository.data.value!!.events.filterIsInstance<IncomeEvent>().single()
+    assertTrue(income.immediateExternalWithdrawal)
+    assertNull(income.destination)
     val deleted = runBlocking { env.api.deleteEvent(income.id) }
     assertTrue(deleted is WriteResult.Ok)
     assertEquals(2, env.repository.data.value!!.events.size)
@@ -260,6 +264,45 @@ class WebPortfolioApiTest {
     assertDecimal("77", event.amount!!)
   }
 
+  /** A valid upload replaces the history file and invalidates the app's snapshot. */
+  @Test
+  fun replacePriceHistoryStoresFileAndInvalidatesSnapshot() {
+    val env = environment()
+    val body =
+        """{"schemaVersion":1,"updatedAt":"","quotes":{"ins_fund":{"auto":{"2026-01-02":"1.3"}}}}"""
+
+    val result = runBlocking { env.api.replacePriceHistory(body) }
+
+    assertTrue(result is WriteResult.Ok)
+    assertEquals(1, env.invalidationCount())
+    val stored = runBlocking { env.priceHistoryRepository.load() }
+    assertEquals("1.3", stored.quotes["ins_fund"]?.auto?.get("2026-01-02"))
+    // priceHistory() serves the raw file for the download route.
+    assertTrue(runBlocking { env.api.priceHistory() }!!.contains("\"schemaVersion\": 1"))
+  }
+
+  /** Incompatible uploads are rejected before the file is touched. */
+  @Test
+  fun replacePriceHistoryRejectsIncompatibleFiles() {
+    val env = environment()
+
+    runBlocking {
+      assertTrue(env.api.replacePriceHistory("not json") is WriteResult.Invalid)
+      assertTrue(
+          env.api.replacePriceHistory(
+              """{"schemaVersion":1,"updatedAt":"","quotes":{},"extra":1}"""
+          ) is WriteResult.Invalid
+      )
+      assertTrue(
+          env.api.replacePriceHistory("""{"schemaVersion":2,"updatedAt":"","quotes":{}}""")
+              is WriteResult.Invalid
+      )
+    }
+
+    assertEquals(0, env.invalidationCount())
+    assertNull(runBlocking { env.api.priceHistory() })
+  }
+
   private fun body(draft: WebEventDraft): String = WEB_JSON.encodeToString(draft)
 
   private fun expenseDraft(amount: String): WebEventDraft =
@@ -288,20 +331,26 @@ class WebPortfolioApiTest {
     val dataFile = File(dir, "folio-prism.json")
     val repository = PortfolioRepository(dataFile, File(dir, "backups"), Dispatchers.Unconfined)
     runBlocking { repository.save(initial) }
+    val priceHistoryRepository = PriceHistoryRepository(File(dir, "price-history.json"))
+    var invalidations = 0
     val api =
         WebPortfolioApi(
             repository = repository,
             dataFile = dataFile,
             quotes = FixedQuotes(quotes),
+            priceHistoryRepository = priceHistoryRepository,
+            onPriceHistoryReplaced = { invalidations++ },
             today = { today },
         )
-    return Env(repository, api, dataFile)
+    return Env(repository, api, dataFile, priceHistoryRepository) { invalidations }
   }
 
   private class Env(
       val repository: PortfolioRepository,
       val api: WebPortfolioApi,
       val dataFile: File,
+      val priceHistoryRepository: PriceHistoryRepository,
+      val invalidationCount: () -> Int,
   )
 
   private class FixedQuotes(private val snapshot: QuoteSnapshot) : QuoteSource {

@@ -47,12 +47,12 @@ class HistoryCalculatorTest {
           events = events,
       )
 
-  private fun cache(includeEnd: Boolean = true): PriceCacheData =
-      PriceCacheData(
+  private fun history(includeEnd: Boolean = true): PriceHistoryData =
+      PriceHistoryData(
           quotes =
               mapOf(
                   FUND to
-                      CachedSeries(
+                      PriceSeries(
                           auto =
                               buildMap {
                                 put("2026-01-01", "10")
@@ -70,7 +70,7 @@ class HistoryCalculatorTest {
 
   @Test
   fun curveUsesNearestPreviousPrice() {
-    val result = HistoryCalculator.build(data(baseEvents()), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(baseEvents()), history(), emptyMap(), from, to)
 
     assertDecimal("1100", result.curve.first().totalCny)
     assertDecimal("1120", result.curve.last().totalCny)
@@ -78,7 +78,7 @@ class HistoryCalculatorTest {
 
   @Test
   fun categoryPnlReflectsMarketGain() {
-    val result = HistoryCalculator.build(data(baseEvents()), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(baseEvents()), history(), emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
     val cash = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
@@ -98,7 +98,7 @@ class HistoryCalculatorTest {
                 toPrice = "10",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
     val cash = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
@@ -118,7 +118,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
     assertDecimal("0", cash.pnlCny)
@@ -137,7 +137,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
 
     val depositDay = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
     assertDecimal("500", depositDay.netTotal)
@@ -184,7 +184,7 @@ class HistoryCalculatorTest {
                 date = "2026-01-04T00:00:00+08:00",
             ),
         )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val adjusted = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
 
     assertDecimal("100", adjusted[1])
@@ -224,7 +224,7 @@ class HistoryCalculatorTest {
                 date = "2026-01-02T00:00:00+08:00",
             ),
         )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = result.adjustedCurve.map { it.categoryValues[CategoryIds.CASH] }
 
     assertDecimal("50", cash[0])
@@ -244,7 +244,7 @@ class HistoryCalculatorTest {
                 toPrice = "10",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
 
     val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
     assertDecimal("0", day.netTotal)
@@ -260,12 +260,114 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun dividendWithoutPriceDropDoesNotSpikeTheAdjustedCurve() {
+    // Mirrors the bond-fund coupon: the dividend leaves the fund's category
+    // into cash on 01-10, but the fund's price never drops that day (clean
+    // price trading, or the history around the ex-date never loaded).
+    // Subtracting the full flow would book the coupon as a one-day market
+    // gain on the category, the fund position and the total alike.
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    val cash = result.adjustedCurve.map { it.categoryValues[CategoryIds.CASH] }
+    val total = result.adjustedCurve.map { it.totalCny }
+    assertDecimal("100", growth[9])
+    assertDecimal("1000", cash[9])
+    assertDecimal("1100", total[9])
+    // No other day moves either: the only lift is the fund's 10 -> 12 price
+    // move on 01-31.
+    assertTrue(growth.take(30).all { it != null && it.compareTo(bd("100")) == 0 })
+    assertTrue(cash.all { it != null && it.compareTo(bd("1000")) == 0 })
+    assertTrue(total.take(30).all { it != null && it.compareTo(bd("1100")) == 0 })
+    assertDecimal("120", growth.last())
+    // P&L is untouched by the chart fix: the dividend is still fund income.
+    val growthPnl = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
+    assertDecimal("120", growthPnl.pnlCny)
+  }
+
+  @Test
+  fun dividendWithMatchingPriceDropStaysFlat() {
+    // A fund's NAV drops by the dividend on the ex-date (10 shares, 10 -> 9,
+    // dividend 10). The drop is real value leaving the position and is already
+    // visible in the value, so it must NOT be treated as an unreflected
+    // coupon: the adjusted curves stay flat through the day.
+    val droppingHistory =
+        PriceHistoryData(
+            quotes =
+                mapOf(
+                    FUND to
+                        PriceSeries(
+                            auto =
+                                mapOf(
+                                    "2026-01-01" to "10",
+                                    "2026-01-10" to "9",
+                                    "2026-01-31" to "9",
+                                )
+                        )
+                )
+        )
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = ref(INST_A, CASH_CNY),
+                amount = bd("10"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+            )
+    val result = HistoryCalculator.build(data(events), droppingHistory, emptyMap(), from, to)
+
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    val total = result.adjustedCurve.map { it.totalCny }
+    assertTrue(growth.all { it != null && it.compareTo(bd("100")) == 0 })
+    assertTrue(total.all { it != null && it.compareTo(bd("1100")) == 0 })
+  }
+
+  @Test
+  fun withdrawnDividendDoesNotSpikeTheAdjustedTotal() {
+    // The dividend is booked and immediately withdrawn (source FUND, no
+    // destination): the money never shows up in the value, so the whole
+    // outflow stays unreflected and the adjusted total stays flat through the
+    // day instead of spiking.
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = null,
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+                immediateExternalWithdrawal = true,
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+
+    val total = result.adjustedCurve.map { it.totalCny }
+    val growth = result.adjustedCurve.map { it.categoryValues[CategoryIds.GROWTH] }
+    assertDecimal("1100", total[9])
+    assertDecimal("100", growth[9])
+    assertTrue(total.take(30).all { it != null && it.compareTo(bd("1100")) == 0 })
+    assertTrue(growth.take(30).all { it != null && it.compareTo(bd("100")) == 0 })
+  }
+
+  @Test
   fun curveCarriesPerPositionValues() {
-    val result = HistoryCalculator.build(data(baseEvents()), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(baseEvents()), history(), emptyMap(), from, to)
     val cash = PositionKey(INST_A, CASH_CNY)
     val fund = PositionKey(INST_A, FUND)
 
-    // Day one: 10 fund shares at the cached 10, cash 1000.
+    // Day one: 10 fund shares at the stored 10, cash 1000.
     assertDecimal("1000", result.curve.first().positionValues[cash])
     assertDecimal("100", result.curve.first().positionValues[fund])
     // End of range: the fund revalues to 12 × 10.
@@ -284,7 +386,7 @@ class HistoryCalculatorTest {
                 toPrice = "10",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = PositionKey(INST_A, CASH_CNY)
     val fund = PositionKey(INST_A, FUND)
 
@@ -309,7 +411,7 @@ class HistoryCalculatorTest {
                 price = "12",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
 
     // 15 shares × 12 at the end vs 10 shares × 10 at the start, minus
@@ -322,7 +424,7 @@ class HistoryCalculatorTest {
     val events =
         baseEvents() +
             opening(ref(INST_A, CASH_CNY), amount = "500", date = "2026-01-10T00:00:00+08:00")
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
     assertDecimal("0", cash.pnlCny)
@@ -340,7 +442,7 @@ class HistoryCalculatorTest {
                 position = ref(INST_A, CASH_CNY),
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
     assertDecimal("-10", cash.pnlCny)
@@ -359,7 +461,7 @@ class HistoryCalculatorTest {
             )
             .copy(lossAmount = bd("10"))
     val events = baseEvents() + buyTransfer
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
 
     assertDecimal("28", growth.pnlCny)
@@ -392,12 +494,12 @@ class HistoryCalculatorTest {
                     ),
                 ),
         )
-    val cache =
-        PriceCacheData(
+    val history =
+        PriceHistoryData(
             quotes =
                 mapOf(
                     "ins_fund_a" to
-                        CachedSeries(
+                        PriceSeries(
                             auto =
                                 buildMap {
                                   put("2026-01-01", "10")
@@ -405,7 +507,7 @@ class HistoryCalculatorTest {
                                 }
                         ),
                     "ins_fund_b" to
-                        CachedSeries(
+                        PriceSeries(
                             auto =
                                 buildMap {
                                   put("2026-01-01", "10")
@@ -414,7 +516,7 @@ class HistoryCalculatorTest {
                         ),
                 )
         )
-    val result = HistoryCalculator.build(data, cache, emptyMap(), from, to)
+    val result = HistoryCalculator.build(data, history, emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
 
     // The 10 fee shows up once, as the category's value drop (100 -> 90);
@@ -444,7 +546,7 @@ class HistoryCalculatorTest {
             )
             .copy(lossAmount = bd("10"))
     val events = baseEvents() + buyTransfer
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
     val fund = result.instrumentPnl.first { it.instrumentId == FUND }
 
@@ -466,7 +568,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val fund = result.instrumentPnl.first { it.instrumentId == FUND }
     val cash = result.instrumentPnl.first { it.instrumentId == CASH_CNY }
     val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
@@ -482,6 +584,45 @@ class HistoryCalculatorTest {
   }
 
   @Test
+  fun withdrawnDividendIsSourceSideOnly() {
+    val events =
+        baseEvents() +
+            IncomeEvent(
+                kind = IncomeKind.DIVIDEND,
+                source = ref(INST_A, FUND),
+                destination = null,
+                amount = bd("100"),
+                currency = "CNY",
+                date = "2026-01-10T00:00:00+08:00",
+                immediateExternalWithdrawal = true,
+            )
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
+    val fund = result.instrumentPnl.first { it.instrumentId == FUND }
+    val growth = result.categoryPnl.first { it.categoryId == CategoryIds.GROWTH }
+    val cashCategory = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
+    val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
+
+    // The money never entered the portfolio: only the source-side deduction
+    // is recorded, so fund and growth-category P&L match the credited form
+    // while cash stays untouched and no destination legs appear.
+    assertDecimal("120", fund.pnlCny)
+    assertDecimal("120", growth.pnlCny)
+    assertDecimal("0", cashCategory.pnlCny)
+    assertDecimal("-100", day.positionFlows[PositionKey(INST_A, FUND)])
+    assertTrue(day.positionFlows[PositionKey(INST_A, CASH_CNY)] == null)
+    assertDecimal("-100", day.dividendByPosition[PositionKey(INST_A, FUND)])
+    assertTrue(day.dividendByPosition[PositionKey(INST_A, CASH_CNY)] == null)
+
+    // The outflow leaves the portfolio, so it rides on the external map:
+    // the whole-portfolio paths (net total, summary net flow) see it, and
+    // internal entries keep cancelling across categories.
+    assertDecimal("-100", day.externalByCategory[CategoryIds.GROWTH])
+    assertNull(day.internalByCategory[CategoryIds.GROWTH])
+    assertDecimal("-100", day.netTotal)
+    assertDecimal("100", day.withdrawnOutflow)
+  }
+
+  @Test
   fun crossCategoryDividendRecordsDividendLegs() {
     val events =
         baseEvents() +
@@ -493,7 +634,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
 
     // The dividend moves value from the fund's category into cash, so both
@@ -517,7 +658,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val day = result.dailyFlows.first { it.date == LocalDate.of(2026, 1, 10) }
 
     // Only dividends feed the exclusion; sourced interest still moves value
@@ -538,7 +679,7 @@ class HistoryCalculatorTest {
                 currency = "CNY",
                 date = "2026-01-10T00:00:00+08:00",
             )
-    val result = HistoryCalculator.build(data(events), cache(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data(events), history(), emptyMap(), from, to)
     val cash = result.instrumentPnl.first { it.instrumentId == CASH_CNY }
     val cashCategory = result.categoryPnl.first { it.categoryId == CategoryIds.CASH }
 
@@ -562,7 +703,8 @@ class HistoryCalculatorTest {
                     )
                 ),
         )
-    val result = HistoryCalculator.build(data, PriceCacheData(), mapOf("USD" to bd("7")), from, to)
+    val result =
+        HistoryCalculator.build(data, PriceHistoryData(), mapOf("USD" to bd("7")), from, to)
 
     assertDecimal("700", result.curve.first().totalCny)
     assertDecimal("700", result.curve.last().totalCny)
@@ -575,7 +717,7 @@ class HistoryCalculatorTest {
             instruments = listOf(cashInstrument(CASH_USD, "USD")),
             events = listOf(opening(ref(INST_A, CASH_USD), amount = "100")),
         )
-    val result = HistoryCalculator.build(data, PriceCacheData(), emptyMap(), from, to)
+    val result = HistoryCalculator.build(data, PriceHistoryData(), emptyMap(), from, to)
 
     assertTrue(result.curve.last().incomplete)
     assertNull(result.curve.last().totalCny)
@@ -610,7 +752,7 @@ class HistoryCalculatorTest {
     val result =
         HistoryCalculator.build(
             data,
-            PriceCacheData(),
+            PriceHistoryData(),
             emptyMap(),
             LocalDate.of(2026, 1, 1),
             end,
@@ -624,12 +766,12 @@ class HistoryCalculatorTest {
   @Test
   fun livePriceSetsCurveEndWhenRangeEndsToday() {
     val today = LocalDate.now()
-    val cache =
-        PriceCacheData(
+    val history =
+        PriceHistoryData(
             quotes =
                 mapOf(
                     FUND to
-                        CachedSeries(
+                        PriceSeries(
                             auto =
                                 mapOf(
                                     today.minusDays(30).toString() to "10",
@@ -641,7 +783,7 @@ class HistoryCalculatorTest {
     val result =
         HistoryCalculator.build(
             data(baseEvents()),
-            cache,
+            history,
             emptyMap(),
             today.minusDays(2),
             today,
@@ -656,12 +798,12 @@ class HistoryCalculatorTest {
   @Test
   fun livePriceIgnoredWhenRangeEndsBeforeToday() {
     val end = LocalDate.now().minusDays(1)
-    val cache =
-        PriceCacheData(
+    val history =
+        PriceHistoryData(
             quotes =
                 mapOf(
                     FUND to
-                        CachedSeries(
+                        PriceSeries(
                             auto =
                                 mapOf(
                                     end.minusDays(1).toString() to "11",
@@ -673,7 +815,7 @@ class HistoryCalculatorTest {
     val result =
         HistoryCalculator.build(
             data(baseEvents()),
-            cache,
+            history,
             emptyMap(),
             end.minusDays(1),
             end,
@@ -688,7 +830,7 @@ class HistoryCalculatorTest {
     val result =
         HistoryCalculator.build(
             data(baseEvents()),
-            cache(includeEnd = false),
+            history(includeEnd = false),
             emptyMap(),
             from,
             LocalDate.of(2026, 3, 31),

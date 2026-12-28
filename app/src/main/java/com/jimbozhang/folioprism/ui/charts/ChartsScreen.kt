@@ -122,6 +122,7 @@ import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.HistoryUiState
 import com.jimbozhang.folioprism.ui.components.DateRangePickerDialog
 import com.jimbozhang.folioprism.ui.components.FolioModeChip
+import com.jimbozhang.folioprism.ui.components.FolioSwitch
 import com.jimbozhang.folioprism.ui.components.HoldingRow
 import com.jimbozhang.folioprism.ui.components.RangeArrowButton
 import com.jimbozhang.folioprism.ui.components.formatCashCny
@@ -192,8 +193,25 @@ private data class MonthFlow(
     val month: YearMonth,
     val inflow: BigDecimal,
     val outflow: BigDecimal,
-    /** Every external event in this month; drives the drill-down card. */
-    val events: List<ExternalEvent> = emptyList(),
+    /** Every flow record in this month; drives the drill-down card. */
+    val records: List<FlowRecord> = emptyList(),
+)
+
+/**
+ * One line of the 投入取出 drill-down: an external deposit/withdrawal event, or a synthesized outflow
+ * for income that was withdrawn immediately (single-record form, no destination) so the withdrawal
+ * still shows up in the chart.
+ */
+private data class FlowRecord(
+    val date: LocalDate,
+    val isIn: Boolean,
+    val amount: BigDecimal,
+    val currency: String,
+    /** First line: the cash account, or the source of a withdrawn income. */
+    val accountLine: String,
+    /** Second line: direction · classification, plus the external label when set. */
+    val contextLine: String,
+    val note: String = "",
 )
 
 private data class DistributionRowData(
@@ -244,6 +262,7 @@ fun ChartsScreen(
     quotes: QuoteSnapshot,
     historyState: HistoryUiState,
     onLoadHistory: (LocalDate, LocalDate) -> Unit,
+    onSetMergeRelays: (Boolean) -> Unit,
     contentPadding: PaddingValues,
 ) {
   val positions = remember(data) { EventReplay.replay(data.events) }
@@ -492,6 +511,7 @@ fun ChartsScreen(
                 stats = rebalanceStats,
                 range = range,
                 mergeRelays = data.settings.charts.mergeCashRelays,
+                onSetMergeRelays = onSetMergeRelays,
             )
 
         ChartType.DIVIDENDS ->
@@ -825,7 +845,7 @@ private fun LazyListScope.assetsContent(
           )
 
       historyState is HistoryUiState.Error -> ErrorBlock(historyState.message, onRetry)
-      else -> LoadingBlock((historyState as? HistoryUiState.Loading)?.message)
+      else -> LoadingBlock()
     }
   }
   item {
@@ -1026,7 +1046,7 @@ private fun LazyListScope.categoryPnlContent(
     }
 
     historyState is HistoryUiState.Error -> item { ErrorBlock(historyState.message, onRetry) }
-    historyState is HistoryUiState.Loading -> item { LoadingBlock(historyState.message) }
+    historyState is HistoryUiState.Loading -> item { LoadingBlock() }
     else -> item { LoadingBlock() }
   }
 }
@@ -1068,7 +1088,7 @@ private fun FlowsMonthlyBlock(
   // Which month is expanded; reset whenever the range changes.
   var expandedId by remember(range) { mutableStateOf<String?>(null) }
   if (monthly.isEmpty()) {
-    EmptyBlock("所选区间内没有外部本金流入/流出事件。")
+    EmptyBlock("所选区间内没有入金/出金事件。")
     return
   }
   WhiteBlock {
@@ -1086,8 +1106,8 @@ private fun FlowsMonthlyBlock(
           expanded = expanded,
           onToggle = { expandedId = if (expanded) null else id },
       )
-      if (expanded && flow.events.isNotEmpty()) {
-        ExternalFlowsCard(flow.events, data, fxRates)
+      if (expanded && flow.records.isNotEmpty()) {
+        ExternalFlowsCard(flow.records, fxRates)
       }
     }
   }
@@ -1339,9 +1359,14 @@ private fun DividendFlowRowItem(record: DividendRecord) {
   val source =
       record.sourceInstrumentCode?.let { code -> "$code ${record.sourceInstrumentName}" }
           ?: record.sourceInstrumentName
+  // Withdrawn records carry no destination account; retained ones name it.
+  val accountLine =
+      record.destinationInstitutionName?.let { "入账 $it · ${record.destinationInstrumentName}" }
+          ?: "立即转出"
   Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
     // Three lines so long instrument names get the full width: the paying
-    // instrument, the destination account, then date and CNY amount.
+    // instrument, the destination account (or 立即转出), then date and CNY
+    // amount.
     Text(
         text = source,
         style = MaterialTheme.typography.bodyMedium,
@@ -1351,7 +1376,7 @@ private fun DividendFlowRowItem(record: DividendRecord) {
     )
     Spacer(modifier = Modifier.height(2.dp))
     Text(
-        text = "入账 ${record.destinationInstitutionName} · ${record.destinationInstrumentName}",
+        text = accountLine,
         style = MaterialTheme.typography.bodySmall,
         color = FolioMuted,
         maxLines = 1,
@@ -1360,7 +1385,7 @@ private fun DividendFlowRowItem(record: DividendRecord) {
     Spacer(modifier = Modifier.height(4.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
       Text(
-          text = record.date.toString() + (if (record.withdrawn) " · 立即转出" else ""),
+          text = record.date.toString(),
           style = MaterialTheme.typography.labelSmall,
           color = FolioMuted,
           maxLines = 1,
@@ -1377,17 +1402,13 @@ private fun DividendFlowRowItem(record: DividendRecord) {
 }
 
 /**
- * Drill-down card below an expanded month row: every external deposit or withdrawal in that month,
- * newest first, with its cash position, direction and amount; amounts in CNY at the current rate,
- * falling back to native when no FX is available.
+ * Drill-down card below an expanded month row: every deposit or withdrawal in that month (external
+ * events plus synthesized withdrawals from immediately-withdrawn income), newest first; amounts in
+ * CNY at the current rate, falling back to native when no FX is available.
  */
 @Composable
-private fun ExternalFlowsCard(
-    events: List<ExternalEvent>,
-    data: PortfolioData,
-    fxRates: Map<String, BigDecimal>,
-) {
-  val sorted = events.sortedByDescending { it.date }
+private fun ExternalFlowsCard(records: List<FlowRecord>, fxRates: Map<String, BigDecimal>) {
+  val sorted = records.sortedByDescending { it.date }
   Column(
       modifier =
           Modifier.fillMaxWidth()
@@ -1395,29 +1416,25 @@ private fun ExternalFlowsCard(
               .clip(RoundedCornerShape(10.dp))
               .background(Color(0xFFF5F5F5))
   ) {
-    sorted.forEachIndexed { index, event ->
+    sorted.forEachIndexed { index, record ->
       if (index > 0) {
         HorizontalDivider(color = FolioDivider)
       }
-      ExternalFlowRowItem(event, data, fxRates)
+      ExternalFlowRowItem(record, fxRates)
     }
   }
 }
 
 @Composable
-private fun ExternalFlowRowItem(
-    event: ExternalEvent,
-    data: PortfolioData,
-    fxRates: Map<String, BigDecimal>,
-) {
-  val isIn = event.direction == ExternalDirection.IN
-  val amountCny = fxToCny(event.currency, fxRates)?.let { event.amount.multiply(it).toCnyAmount() }
-  val noteSuffix = event.note.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+private fun ExternalFlowRowItem(record: FlowRecord, fxRates: Map<String, BigDecimal>) {
+  val amountCny =
+      fxToCny(record.currency, fxRates)?.let { record.amount.multiply(it).toCnyAmount() }
+  val noteSuffix = record.note.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
   Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-    // Three lines so long names get the full width: the cash position,
-    // the direction and context, then date and amount.
+    // Three lines so long names get the full width: the cash position (or
+    // income source), the direction and context, then date and amount.
     Text(
-        text = shortPosition(data, event.position),
+        text = record.accountLine,
         style = MaterialTheme.typography.bodyMedium,
         color = FolioInk,
         maxLines = 1,
@@ -1425,13 +1442,7 @@ private fun ExternalFlowRowItem(
     )
     Spacer(modifier = Modifier.height(2.dp))
     Text(
-        text =
-            buildString {
-              append(if (isIn) "入金" else "出金")
-              append(" · ")
-              append(if (event.classification == ExternalClassification.CONSUMPTION) "消费" else "本金")
-              event.counterpartyLabel?.let { append(" · 外部账户 ").append(it) }
-            },
+        text = record.contextLine,
         style = MaterialTheme.typography.bodySmall,
         color = FolioMuted,
         maxLines = 1,
@@ -1440,7 +1451,7 @@ private fun ExternalFlowRowItem(
     Spacer(modifier = Modifier.height(4.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
       Text(
-          text = event.localDate().toString() + noteSuffix,
+          text = record.date.toString() + noteSuffix,
           style = MaterialTheme.typography.labelSmall,
           color = FolioMuted,
           maxLines = 1,
@@ -1449,9 +1460,9 @@ private fun ExternalFlowRowItem(
       )
       Text(
           text =
-              (if (isIn) "+" else "-") +
+              (if (record.isIn) "+" else "-") +
                   (amountCny?.let { formatCashCny(it) }
-                      ?: formatCashNative(event.amount, event.currency)),
+                      ?: formatCashNative(record.amount, record.currency)),
           style = MaterialTheme.typography.labelLarge,
           color = FolioInk,
       )
@@ -1468,9 +1479,11 @@ private fun LazyListScope.rebalanceContent(
     stats: RebalanceStats,
     range: DateRange,
     mergeRelays: Boolean,
+    onSetMergeRelays: (Boolean) -> Unit,
 ) {
   if (stats.count == 0) {
     item { EmptyBlock("所选区间内没有调仓（不同标的之间的转账）。") }
+    item { RebalanceMergeToggle(mergeRelays = mergeRelays, onSetMergeRelays = onSetMergeRelays) }
     item { RebalanceFootnote(stats, mergeRelays) }
     return
   }
@@ -1504,7 +1517,31 @@ private fun LazyListScope.rebalanceContent(
   if (stats.topPairs.isNotEmpty()) {
     item { RebalancePairsBlock(pairs = stats.topPairs, range = range, records = stats.records) }
   }
+  item { RebalanceMergeToggle(mergeRelays = mergeRelays, onSetMergeRelays = onSetMergeRelays) }
   item { RebalanceFootnote(stats, mergeRelays) }
+}
+
+/**
+ * The smart-merge toggle for rebalance stats, moved here from the settings page and placed at the
+ * bottom of the page, just above the scope footnote that spells out the rule. Kept as a settings-
+ * style card with an enable/disable switch, since it toggles a data rule rather than a display
+ * mode.
+ */
+@Composable
+private fun RebalanceMergeToggle(mergeRelays: Boolean, onSetMergeRelays: (Boolean) -> Unit) {
+  WhiteBlock {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+          text = "调仓智能合并",
+          style = MaterialTheme.typography.bodyMedium,
+          modifier = Modifier.weight(1f),
+      )
+      FolioSwitch(checked = mergeRelays, onCheckedChange = onSetMergeRelays)
+    }
+  }
 }
 
 @Composable
@@ -1517,7 +1554,7 @@ private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
   val text = buildString {
     append("口径：只统计不同标的之间的转账，同一天多笔计 1 个调仓日")
     if (mergeRelays) {
-      append("；先卖出再经现金买入其他标的、金额相近的合并为一笔调仓")
+      append("；先卖出再经现金买入其他标的、金额相近时记为一笔调仓")
     }
     if (excluded.isNotEmpty()) {
       append("；${excluded.joinToString("、")}未计入")
@@ -2083,7 +2120,8 @@ enum class FlowMarkerMode {
  *
  * "Exclude dividends" drops the dividend legs themselves, and also the outflow that is a dividend
  * being passed straight out again: when a scope receives a dividend and transfers out at least that
- * much on the same day, that portion of the outflow is dividend money leaving, not capital.
+ * much on the same day, that portion of the outflow is dividend money leaving, not capital. A
+ * dividend withdrawn straight to an external account on receipt counts the same way.
  */
 internal fun flowMarkerValues(
     flows: List<DailyFlow>,
@@ -2116,9 +2154,12 @@ private fun markerFor(
         flow.externalByCategory.values.fold(BigDecimal.ZERO) { acc, value ->
           if (value.signum() < 0) acc.subtract(value) else acc
         }
+    // Dividend money that can fund the day's outflow: dividends received
+    // into positions, plus dividends withdrawn straight out on receipt.
+    val dividendMoney = dividendIn.add(flow.withdrawnOutflow)
     val funded =
-        if (excludeDividends && dividendIn.signum() > 0 && grossOutflow >= dividendIn) {
-          dividendIn
+        if (excludeDividends && dividendMoney.signum() > 0 && grossOutflow >= dividendMoney) {
+          dividendMoney
         } else {
           BigDecimal.ZERO
         }
@@ -3164,7 +3205,7 @@ private fun SummaryLine(
 }
 
 @Composable
-private fun LoadingBlock(message: String? = null) {
+private fun LoadingBlock() {
   WhiteBlock {
     Row(
         modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -3176,10 +3217,6 @@ private fun LoadingBlock(message: String? = null) {
           strokeWidth = 2.dp,
           color = FolioGold,
       )
-      if (message != null) {
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = FolioMuted)
-      }
     }
   }
 }
@@ -3411,28 +3448,71 @@ private fun monthlyFlows(
     fxRates: Map<String, BigDecimal>,
     range: DateRange,
 ): List<MonthFlow> {
-  val map = linkedMapOf<YearMonth, MutableList<ExternalEvent>>()
-  data.events.filterIsInstance<ExternalEvent>().forEach { event ->
+  val map = linkedMapOf<YearMonth, MutableList<FlowRecord>>()
+  data.events.forEach { event ->
     val date = event.localDate()
     if (date.isBefore(range.from) || date.isAfter(range.to)) return@forEach
     val month = YearMonth.from(parseEventTime(event.date))
-    map.getOrPut(month) { mutableListOf() }.add(event)
+    val records = map.getOrPut(month) { mutableListOf() }
+    when (event) {
+      is ExternalEvent ->
+          records +=
+              FlowRecord(
+                  date = date,
+                  isIn = event.direction == ExternalDirection.IN,
+                  amount = event.amount,
+                  currency = event.currency,
+                  accountLine = shortPosition(data, event.position),
+                  contextLine =
+                      buildString {
+                        append(if (event.direction == ExternalDirection.IN) "入金" else "出金")
+                        append(" · ")
+                        append(
+                            if (event.classification == ExternalClassification.CONSUMPTION) "消费"
+                            else "本金"
+                        )
+                        event.counterpartyLabel?.let { append(" · 外部账户 ").append(it) }
+                      },
+                  note = event.note,
+              )
+      // Immediately-withdrawn income is a single record with no destination
+      // (the money never entered the portfolio); the withdrawal still shows
+      // up here as an outflow so the chart matches the old two-event form.
+      is IncomeEvent ->
+          if (event.immediateExternalWithdrawal && event.destination == null) {
+            records +=
+                FlowRecord(
+                    date = date,
+                    isIn = false,
+                    amount = event.amount,
+                    currency = event.currency,
+                    accountLine = event.source?.let { shortPosition(data, it) } ?: "收益转出",
+                    contextLine =
+                        buildString {
+                          append("出金 · 消费")
+                          event.externalAccountLabel?.let { append(" · 外部账户 ").append(it) }
+                        },
+                    note = event.note,
+                )
+          }
+      else -> Unit
+    }
   }
   return map.entries
       .sortedBy { it.key }
-      .map { (month, events) ->
+      .map { (month, records) ->
         var inflow = BigDecimal.ZERO
         var outflow = BigDecimal.ZERO
-        events.forEach { event ->
+        records.forEach { record ->
           val amountCny =
-              fxToCny(event.currency, fxRates)?.let { event.amount.multiply(it).toCnyAmount() }
+              fxToCny(record.currency, fxRates)?.let { record.amount.multiply(it).toCnyAmount() }
                   ?: return@forEach
-          if (event.direction == ExternalDirection.IN) {
+          if (record.isIn) {
             inflow = inflow.add(amountCny)
           } else {
             outflow = outflow.add(amountCny)
           }
         }
-        MonthFlow(month, inflow, outflow, events)
+        MonthFlow(month, inflow, outflow, records)
       }
 }

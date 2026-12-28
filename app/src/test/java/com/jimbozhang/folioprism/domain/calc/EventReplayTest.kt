@@ -24,6 +24,7 @@ import com.jimbozhang.folioprism.domain.ref
 import com.jimbozhang.folioprism.domain.transfer
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EventReplayTest {
@@ -129,6 +130,31 @@ class EventReplayTest {
 
     assertDecimal("50", positions[PositionKey(INST_A, CASH_CNY)])
     assertDecimal("100", positions[PositionKey(INST_A, FUND)])
+  }
+
+  @Test
+  fun withdrawnIncomeChangesNoPositions() {
+    val positions =
+        EventReplay.replay(
+            data(
+                    listOf(
+                        IncomeEvent(
+                            kind = IncomeKind.DIVIDEND,
+                            source = ref(INST_A, FUND),
+                            destination = null,
+                            amount = bd("50"),
+                            currency = "CNY",
+                            date = DATE1,
+                            immediateExternalWithdrawal = true,
+                        ),
+                    )
+                )
+                .events
+        )
+
+    // Immediately-withdrawn income is one record with no destination: the
+    // replay must not touch any position.
+    assertTrue(positions.isEmpty())
   }
 
   @Test

@@ -15,23 +15,34 @@ import com.jimbozhang.folioprism.domain.model.GoldSettings
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.QuoteConfig
 import com.jimbozhang.folioprism.domain.model.QuoteMode
+import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.bd
 import com.jimbozhang.folioprism.domain.opening
 import com.jimbozhang.folioprism.domain.portfolio
+import com.jimbozhang.folioprism.domain.quote.FxCache
+import com.jimbozhang.folioprism.domain.quote.QuoteCache
+import com.jimbozhang.folioprism.domain.quote.QuoteCacheEntry
 import com.jimbozhang.folioprism.domain.quote.QuoteFailureKind
 import com.jimbozhang.folioprism.domain.quotedInstrument
 import com.jimbozhang.folioprism.domain.ref
+import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.ZonedDateTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class QuoteServiceTest {
 
   private val fxJson = """{"rates":{"CNY":7.0,"HKD":7.8}}"""
+  private val fxJsonStamped =
+      """{"rates":{"CNY":7.0,"HKD":7.8},"time_last_update_unix":1797292951,"time_next_update_unix":1797380621}"""
   private val fundJson =
       """{"Success":true,"Datas":[{"FCODE":"008163","SHORTNAME":"Fund","NAV":"1.0791","NEWPRICE":null,"PDATE":"2026-11-11"}]}"""
   private val etfJson =
@@ -80,9 +91,26 @@ class QuoteServiceTest {
     return data to positions
   }
 
+  @get:Rule val tempFolder = TemporaryFolder()
+
+  /** Wednesday 2026-11-11 20:00 Beijing: the fund NAV has published and the CN market is closed. */
+  private val wednesdayNightIso = "2026-11-11T20:00:00+08:00"
+  private val wednesdayNight = ZonedDateTime.parse(wednesdayNightIso)
+
+  private fun cachedFundEntry(updateTime: String = "2026-11-11", route: String = "FundBatch") =
+      QuoteCacheEntry(
+          price = "1.0791",
+          currency = "CNY",
+          name = "Fund",
+          updateTime = updateTime,
+          source = "eastmoney fundmobapi (batch)",
+          route = route,
+          fetchedAt = wednesdayNightIso,
+      )
+
   private fun fetcherFor(
-      fx: String = fxJson,
-      fund: String = fundJson,
+      fx: String? = fxJson,
+      fund: String? = fundJson,
       etf: String = etfJson,
       us: String = usJson,
       goldSge: String = goldSgeJson,
@@ -333,6 +361,376 @@ class QuoteServiceTest {
     assertNull(service.lookupName(manual, "XAU"))
     assertNull(service.lookupName(cash, "XAU"))
     assertTrue(fetcher.requests.isEmpty())
+  }
+
+  @Test
+  fun frozenQuotesSkipNetworkOnSecondFetch() = runBlocking {
+    val (data, positions) = allData()
+    val store = QuoteCacheStore(File(tempFolder.root, "frozen.json"))
+    fun service(fetcher: FakeFetcher) =
+        QuoteService(
+            fetcher,
+            now = { wednesdayNightIso },
+            cacheStore = store,
+            scheduleNow = { wednesdayNight },
+        )
+
+    val fetcher1 = fetcherFor()
+    val first = service(fetcher1).fetch(data, positions)
+    assertTrue(first.failures.isEmpty())
+
+    // Only the frozen sources are cached: the fund NAV and the CN ETF quote. US, gold and cash
+    // never enter the cache. The FX rates are stored too, but this fixture carries no validity
+    // stamps, so they are never reusable.
+    val cached = store.load()
+    assertEquals(setOf(FUND, "etf"), cached.entries.keys)
+    assertEquals("1.0791", cached.entries[FUND]!!.price)
+    assertEquals("2026-11-11", cached.entries[FUND]!!.updateTime)
+    assertEquals(wednesdayNightIso, cached.entries[FUND]!!.fetchedAt)
+
+    // Second fetch in the same frozen window: no requests for the fund batch or the ETF, but
+    // US, FX and gold are still fetched, and the reused quotes carry the cached values.
+    val fetcher2 = fetcherFor()
+    val second = service(fetcher2).fetch(data, positions)
+    assertTrue(second.failures.isEmpty())
+    assertFalse(fetcher2.requests.any { it.contains("fundmobapi") })
+    assertFalse(fetcher2.requests.any { it.contains("param=sh513500") })
+    assertTrue(fetcher2.requests.any { it.contains("param=usVOO") })
+    assertTrue(fetcher2.requests.any { it.contains("open.er-api.com") })
+    assertTrue(fetcher2.requests.any { it.contains("secid=118.AU9999") })
+    assertDecimal("1.0791", second.quotes[FUND]?.price)
+    assertDecimal("2.65", second.quotes["etf"]?.price)
+    assertTrue(second.logs.any { it == "fund cached: 008163" })
+    assertTrue(second.logs.any { it == "quote cached: 513500 (tencent sh513500)" })
+    // Nothing fresh was fetched, so the cache file is untouched: the original fetchedAt stays.
+    assertEquals(wednesdayNightIso, store.load().entries[FUND]!!.fetchedAt)
+  }
+
+  @Test
+  fun fxWithinPublisherWindowIsReused() = runBlocking {
+    val (data, positions) = allData()
+    val store = QuoteCacheStore(File(tempFolder.root, "fx-window.json"))
+    store.save(
+        QuoteCache(
+            fx =
+                FxCache(
+                    rates = mapOf("USD" to "7.1", "HKD" to "0.9"),
+                    lastUpdateUnix = wednesdayNight.toEpochSecond() - 3600,
+                    nextUpdateUnix = wednesdayNight.toEpochSecond() + 3600,
+                    fetchedAt = wednesdayNightIso,
+                )
+        )
+    )
+    // fx = null: any er-api request would fail the fetch, proving the request is skipped.
+    val fetcher = fetcherFor(fx = null)
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.none { it.contains("open.er-api.com") })
+    assertDecimal("7.1", snapshot.fxRates["USD"])
+    assertDecimal("0.9", snapshot.fxRates["HKD"])
+    assertTrue(snapshot.logs.any { it == "fx cached: HKD,USD" })
+  }
+
+  @Test
+  fun expiredFxWindowIsRefetched() = runBlocking {
+    val data = portfolio(instruments = listOf(cashInstrument(CASH_USD, "USD")))
+    val positions = mapOf(PositionKey(INST_A, CASH_USD) to bd("100"))
+    val store = QuoteCacheStore(File(tempFolder.root, "fx-expired.json"))
+    store.save(
+        QuoteCache(
+            fx =
+                FxCache(
+                    rates = mapOf("USD" to "7.1"),
+                    nextUpdateUnix = wednesdayNight.toEpochSecond() - 1,
+                    fetchedAt = wednesdayNightIso,
+                )
+        )
+    )
+    val fetcher = fetcherFor(fx = fxJsonStamped)
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.any { it.contains("open.er-api.com") })
+    // The fresh rates win over the expired cached ones, and the cache holds the new stamps.
+    assertDecimal("7.0", snapshot.fxRates["USD"])
+    val cached = store.load()
+    assertEquals(1797380621L, cached.fx!!.nextUpdateUnix)
+    assertEquals("7.0", cached.fx!!.rates["USD"])
+  }
+
+  @Test
+  fun forceRefreshRefetchesFxWithinWindow() = runBlocking {
+    val data = portfolio(instruments = listOf(cashInstrument(CASH_USD, "USD")))
+    val positions = mapOf(PositionKey(INST_A, CASH_USD) to bd("100"))
+    val store = QuoteCacheStore(File(tempFolder.root, "fx-force.json"))
+    store.save(
+        QuoteCache(
+            fx =
+                FxCache(
+                    rates = mapOf("USD" to "7.1"),
+                    nextUpdateUnix = wednesdayNight.toEpochSecond() + 3600,
+                    fetchedAt = wednesdayNightIso,
+                )
+        )
+    )
+    val fetcher = fetcherFor()
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions, force = true)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.any { it.contains("open.er-api.com") })
+    assertDecimal("7.0", snapshot.fxRates["USD"])
+  }
+
+  @Test
+  fun xauConvertsWithReusedFx() = runBlocking {
+    val (data, positions) = allData(goldSource = "XAU")
+    val store = QuoteCacheStore(File(tempFolder.root, "fx-xau.json"))
+    store.save(
+        QuoteCache(
+            fx =
+                FxCache(
+                    rates = mapOf("USD" to "7.1", "HKD" to "0.9"),
+                    nextUpdateUnix = wednesdayNight.toEpochSecond() + 3600,
+                    fetchedAt = wednesdayNightIso,
+                )
+        )
+    )
+    val fetcher = fetcherFor(fx = null)
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.none { it.contains("open.er-api.com") })
+    assertTrue(fetcher.requests.any { it.contains("gold-api.com/price/XAU") })
+    val expected =
+        bd("2000")
+            .divide(bd("31.1035"), 10, RoundingMode.HALF_UP)
+            .multiply(bd("7.1"))
+            .setScale(4, RoundingMode.HALF_UP)
+    assertDecimal(expected.toPlainString(), snapshot.quotes[GOLD]?.price)
+  }
+
+  @Test
+  fun fxFailureLeavesXauWithoutRate() = runBlocking {
+    val data =
+        portfolio(
+            instruments =
+                listOf(
+                    cashInstrument(CASH_USD, "USD"),
+                    quotedInstrument(GOLD, CategoryIds.GOLD, code = "AU9999"),
+                )
+        )
+    val positions =
+        mapOf(PositionKey(INST_A, CASH_USD) to bd("100"), PositionKey(INST_A, GOLD) to bd("1"))
+    val fetcher = FakeFetcher { url ->
+      when {
+        url.contains("open.er-api.com") -> error("fx down")
+        url.contains("gold-api.com/price/XAU") -> goldXauJson
+        else -> null
+      }
+    }
+    val snapshot = QuoteService(fetcher, now = { "now" }).fetch(data, positions)
+
+    assertEquals(1, snapshot.failures.count { it.kind == QuoteFailureKind.FX })
+    val goldFailure = snapshot.failures.single { it.kind == QuoteFailureKind.GOLD }
+    assertEquals("缺少 USD/CNY 汇率", goldFailure.message)
+  }
+
+  @Test
+  fun forceRefreshRefetchesFrozenQuotes() = runBlocking {
+    val (data, positions) = allData()
+    val store = QuoteCacheStore(File(tempFolder.root, "force.json"))
+    fun service(fetcher: FakeFetcher) =
+        QuoteService(
+            fetcher,
+            now = { wednesdayNightIso },
+            cacheStore = store,
+            scheduleNow = { wednesdayNight },
+        )
+
+    service(fetcherFor()).fetch(data, positions)
+    val fetcher = fetcherFor()
+    val snapshot = service(fetcher).fetch(data, positions, force = true)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.any { it.contains("fundmobapi") })
+    assertTrue(fetcher.requests.any { it.contains("param=sh513500") })
+  }
+
+  @Test
+  fun staleFundNavIsRefetchedAfterPublication() = runBlocking {
+    val (data, positions) = allData()
+    val store = QuoteCacheStore(File(tempFolder.root, "stale.json"))
+    // The cache holds yesterday's NAV; today's has published at 19:30.
+    store.save(QuoteCache(entries = mapOf(FUND to cachedFundEntry(updateTime = "2026-11-10"))))
+    val fetcher = fetcherFor()
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.any { it.contains("fundmobapi") })
+    // The fresh NAV wins over the stale cached one.
+    assertDecimal("1.0791", snapshot.quotes[FUND]?.price)
+  }
+
+  @Test
+  fun earlyPublishedFundEntryIsReusedBeforeTheCutoff() = runBlocking {
+    val data =
+        portfolio(instruments = listOf(quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163")))
+    val positions = mapOf(PositionKey(INST_A, FUND) to bd("10"))
+    val store = QuoteCacheStore(File(tempFolder.root, "early.json"))
+    // The fund published today's NAV early and the entry was cached with it; it is now 18:00,
+    // before the 19:30 cutoff that would normally expect yesterday's NAV. The entry is still the
+    // freshest holder, so the batch must not run (fund = null would fail the fetch if it did).
+    store.save(QuoteCache(entries = mapOf(FUND to cachedFundEntry())))
+    val fetcher = fetcherFor(fund = null)
+    val snapshot =
+        QuoteService(
+                fetcher,
+                now = { "2026-11-11T18:00:00+08:00" },
+                cacheStore = store,
+                scheduleNow = { ZonedDateTime.parse("2026-11-11T18:00:00+08:00") },
+            )
+            .fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertTrue(fetcher.requests.none { it.contains("fundmobapi") })
+    assertDecimal("1.0791", snapshot.quotes[FUND]?.price)
+  }
+
+  @Test
+  fun fundBatchFailureKeepsReusableCacheEntry() = runBlocking {
+    val data =
+        portfolio(
+            instruments =
+                listOf(
+                    quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163"),
+                    quotedInstrument("fund2", CategoryIds.GROWTH, code = "008164"),
+                )
+        )
+    val positions =
+        mapOf(PositionKey(INST_A, FUND) to bd("10"), PositionKey(INST_A, "fund2") to bd("5"))
+    val store = QuoteCacheStore(File(tempFolder.root, "partial-failure.json"))
+    store.save(QuoteCache(entries = mapOf(FUND to cachedFundEntry())))
+    val fetcher = fetcherFor(fund = null)
+    val snapshot =
+        QuoteService(
+                fetcher,
+                // No retry: this test is about cache reuse on batch failure, not retries.
+                retryCount = 0,
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, positions)
+
+    // The reusable fund keeps its cached quote even though the batch failed; only the
+    // non-reusable fund fails, and the batch is requested for that code alone.
+    assertDecimal("1.0791", snapshot.quotes[FUND]?.price)
+    assertEquals(listOf("fund2"), snapshot.failures.map { it.instrumentId })
+    val batchRequests = fetcher.requests.filter { it.contains("fundmobapi") }
+    assertEquals(1, batchRequests.size)
+    assertTrue(batchRequests.single().contains("Fcodes=008164"))
+  }
+
+  @Test
+  fun cacheEntryWithDifferentRouteIsNotReused() = runBlocking {
+    val data =
+        portfolio(instruments = listOf(quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163")))
+    val positions = mapOf(PositionKey(INST_A, FUND) to bd("10"))
+    val store = QuoteCacheStore(File(tempFolder.root, "route-change.json"))
+    // The entry was cached under another route (the instrument's source changed since).
+    store.save(QuoteCache(entries = mapOf(FUND to cachedFundEntry(route = "TencentEtf"))))
+    val fetcher = fetcherFor()
+    QuoteService(
+            fetcher,
+            now = { wednesdayNightIso },
+            cacheStore = store,
+            scheduleNow = { wednesdayNight },
+        )
+        .fetch(data, positions)
+
+    assertTrue(fetcher.requests.any { it.contains("fundmobapi") })
+  }
+
+  @Test
+  fun corruptedCacheEntryIsNotReused() = runBlocking {
+    val data =
+        portfolio(instruments = listOf(quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163")))
+    val positions = mapOf(PositionKey(INST_A, FUND) to bd("10"))
+    val store = QuoteCacheStore(File(tempFolder.root, "corrupt-entry.json"))
+    store.save(QuoteCache(entries = mapOf(FUND to cachedFundEntry().copy(price = "not-a-number"))))
+    val fetcher = fetcherFor()
+    QuoteService(
+            fetcher,
+            now = { wednesdayNightIso },
+            cacheStore = store,
+            scheduleNow = { wednesdayNight },
+        )
+        .fetch(data, positions)
+
+    assertTrue(fetcher.requests.any { it.contains("fundmobapi") })
+  }
+
+  @Test
+  fun partialFetchMergesWithoutDroppingOtherEntries() = runBlocking {
+    val (data, _) = allData()
+    val store = QuoteCacheStore(File(tempFolder.root, "merge.json"))
+    val fundEntry = cachedFundEntry()
+    // Seed only the fund entry, as an earlier full fetch would have cached it.
+    store.save(QuoteCache(updatedAt = wednesdayNightIso, entries = mapOf(FUND to fundEntry)))
+
+    // A partial fetch (transfer-editor pre-quote for a newly added instrument) must merge into
+    // the cache, not replace it.
+    val etf = data.instrument("etf") ?: error("missing fixture instrument")
+    val snapshot =
+        QuoteService(
+                fetcherFor(),
+                now = { wednesdayNightIso },
+                cacheStore = store,
+                scheduleNow = { wednesdayNight },
+            )
+            .fetch(data, emptyMap(), extraInstruments = listOf(etf))
+    assertTrue(snapshot.failures.isEmpty())
+
+    val merged = store.load()
+    assertEquals(setOf(FUND, "etf"), merged.entries.keys)
+    assertEquals(fundEntry, merged.entries[FUND])
+    assertEquals("2.65", merged.entries["etf"]!!.price)
   }
 }
 

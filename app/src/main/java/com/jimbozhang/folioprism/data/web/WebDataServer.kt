@@ -78,6 +78,19 @@ class WebDataServer(port: Int, private val assets: WebAssets, private val api: W
         writeResult(api.replaceData(readBody(session)))
       }
 
+      "/api/history/download" -> {
+        if (method != Method.GET) return methodNotAllowed(session)
+        val body = api.priceHistory() ?: return plain(Status.NOT_FOUND, "价格历史文件不存在")
+        jsonText(Status.OK, body).apply {
+          addHeader("Content-Disposition", "attachment; filename=\"price-history.json\"")
+        }
+      }
+
+      "/api/history/upload" -> {
+        if (method != Method.POST) return methodNotAllowed(session)
+        writeResult(api.replacePriceHistory(readBody(session)))
+      }
+
       "/api/apk" -> {
         if (method != Method.PUT) return methodNotAllowed(session)
         val name = session.parameters["name"]?.firstOrNull() ?: ""

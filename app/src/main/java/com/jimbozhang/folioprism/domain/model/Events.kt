@@ -56,7 +56,12 @@ enum class IncomeKind {
 @SerialName("income")
 data class IncomeEvent(
     val kind: IncomeKind,
-    val destination: PositionRef,
+    /**
+     * Cash account receiving the income. Null when the income is immediately withdrawn to an
+     * external account ([immediateExternalWithdrawal]): the money never enters the portfolio, so it
+     * is recorded as a single event.
+     */
+    val destination: PositionRef? = null,
     @Serializable(with = BigDecimalAsStringSerializer::class) val amount: BigDecimal,
     val currency: String,
     override val date: String,
@@ -66,7 +71,6 @@ data class IncomeEvent(
     val source: PositionRef? = null,
     val immediateExternalWithdrawal: Boolean = false,
     val externalAccountLabel: String? = null,
-    val linkedEventId: String? = null,
 ) : Event()
 
 @Serializable

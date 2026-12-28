@@ -18,7 +18,7 @@ interface PriceProvider {
 
 /**
  * Simple provider used by tests and previews. It ignores dates; production code will provide
- * date-aware implementations backed by live quotes / the price cache.
+ * date-aware implementations backed by live quotes / the maintained price history.
  */
 class MapPriceProvider(
     private val prices: Map<String, BigDecimal> = emptyMap(),

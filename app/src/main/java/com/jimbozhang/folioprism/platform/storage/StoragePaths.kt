@@ -22,7 +22,9 @@ object StoragePaths {
 
   fun dataFile(): File = File(dataDir(), "folio-prism.json")
 
-  fun priceCacheFile(): File = File(dataDir(), "price-cache.json")
+  fun priceHistoryFile(): File = File(dataDir(), "price-history.json")
+
+  fun quotesCacheFile(): File = File(dataDir(), "quotes-cache.json")
 
   fun backupDir(): File = File(dataDir(), "backups")
 

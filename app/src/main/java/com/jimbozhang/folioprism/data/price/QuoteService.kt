@@ -12,7 +12,10 @@ import com.jimbozhang.folioprism.domain.model.InstrumentKind
 import com.jimbozhang.folioprism.domain.model.PortfolioData
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.model.positionRefs
+import com.jimbozhang.folioprism.domain.quote.FxCache
 import com.jimbozhang.folioprism.domain.quote.Quote
+import com.jimbozhang.folioprism.domain.quote.QuoteCache
+import com.jimbozhang.folioprism.domain.quote.QuoteCacheEntry
 import com.jimbozhang.folioprism.domain.quote.QuoteFailure
 import com.jimbozhang.folioprism.domain.quote.QuoteFailureKind
 import com.jimbozhang.folioprism.domain.quote.QuoteRoute
@@ -21,6 +24,7 @@ import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -30,6 +34,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /** FX rates are meaningful to 4 decimals; avoid carrying derived cross-rate scales. */
 private const val FX_SCALE = 4
@@ -41,6 +46,8 @@ class QuoteService(
     private val fetcher: HttpFetcher,
     private val retryCount: Int = 1,
     private val now: () -> String = { OffsetDateTime.now().toString() },
+    private val cacheStore: QuoteCacheStore? = null,
+    private val scheduleNow: () -> ZonedDateTime = { ZonedDateTime.now() },
 ) {
   private val json = Json { ignoreUnknownKeys = true }
 
@@ -53,7 +60,9 @@ class QuoteService(
       data: PortfolioData,
       positions: Map<PositionKey, BigDecimal>,
       extraInstruments: List<Instrument> = emptyList(),
+      force: Boolean = false,
   ): QuoteSnapshot = coroutineScope {
+    val startedAtMs = System.currentTimeMillis()
     val logs = mutableListOf<String>()
     val failures = mutableListOf<QuoteFailure>()
     val quotes = linkedMapOf<String, Quote>()
@@ -106,9 +115,120 @@ class QuoteService(
       }
     }
 
-    if (fxCurrencies.isNotEmpty()) {
-      try {
-        val rates = fetchFx()
+    // Reuse seeds: cached entries whose source's publication schedule proves the price has not
+    // moved since the last fetch. [force] ignores the freeze rules entirely.
+    val cache = cacheStore?.load() ?: QuoteCache()
+    val scheduleMoment = scheduleNow()
+    val reused = if (force) emptyMap() else reusableEntries(required, routes, cache, scheduleMoment)
+
+    // FX reuse: open.er-api.com republishes the rates once a day and stamps every response with
+    // its own validity window, so cached rates inside the window are byte-identical to a fresh
+    // fetch and the request can be skipped. Every required currency must be covered; a window
+    // that has elapsed (or [force]) falls through to the network.
+    val cachedFxRates: Map<String, BigDecimal>? =
+        if (force || fxCurrencies.isEmpty()) {
+          null
+        } else {
+          val fx = cache.fx
+          if (fx == null || !QuoteReuse.canReuseFx(fx, scheduleMoment)) {
+            null
+          } else {
+            val parsed: Map<String, BigDecimal> =
+                fx.rates
+                    .mapNotNull { (code, raw) ->
+                      runCatching { BigDecimal(raw) }.getOrNull()?.let { code to it }
+                    }
+                    .toMap()
+            if (fxCurrencies.all { (parsed[it]?.signum() ?: 0) > 0 }) {
+              fxCurrencies.associateWith { parsed.getValue(it) }
+            } else {
+              null
+            }
+          }
+        }
+
+    // Manual prices (no network) are collected separately and merged in the fixed order below.
+    val manualQuotes = linkedMapOf<String, Quote>()
+    val manualFailures = mutableListOf<QuoteFailure>()
+    val manualLogs = mutableListOf<String>()
+    required
+        .filter { routes[it.instrument.id] == QuoteRoute.Manual }
+        .forEach { req ->
+          val price = req.instrument.quote.manualPrice
+          if (price == null || price.signum() <= 0) {
+            manualFailures +=
+                failure(req, QuoteFailureKind.MANUAL_PRICE_MISSING, "manual", "未配置手工价格", now())
+            manualLogs += "manual missing: ${req.instrument.code}"
+          } else {
+            manualQuotes[req.instrument.id] =
+                Quote(
+                    instrumentId = req.instrument.id,
+                    price = price,
+                    currency = req.instrument.currency,
+                    name = req.instrument.name,
+                    updateTime = "",
+                    source = "manual",
+                )
+            manualLogs += "manual ok: ${req.instrument.code}"
+          }
+        }
+
+    // Launch every network stage concurrently: FX, the fund batch, per-instrument quotes and
+    // gold. Each stage returns a result fragment and never throws out of its async; the
+    // fragments are merged below in a fixed order so the log lines stay deterministic.
+    val fxDeferred =
+        if (fxCurrencies.isNotEmpty() && cachedFxRates == null) {
+          async { runCatching { fetchFx() } }
+        } else {
+          null
+        }
+
+    val funds = required.filter { routes[it.instrument.id] == QuoteRoute.FundBatch }
+    val freshFunds = funds.filter { it.instrument.id !in reused }
+    val fundDeferred =
+        if (freshFunds.isNotEmpty()) {
+          async { runCatching { fetchFundBatch(freshFunds.map { it.instrument.code }.distinct()) } }
+        } else {
+          null
+        }
+
+    val individual = required.filter {
+      routes[it.instrument.id] == QuoteRoute.TencentEtf ||
+          routes[it.instrument.id] == QuoteRoute.TencentUs ||
+          routes[it.instrument.id] == QuoteRoute.TencentHk ||
+          routes[it.instrument.id] is QuoteRoute.Unknown
+    }
+    val individualDeferreds =
+        individual
+            .filter { it.instrument.id !in reused }
+            .map { req ->
+              async {
+                runCatching {
+                  when (val route = routes[req.instrument.id]) {
+                    QuoteRoute.TencentEtf -> fetchEtf(req.instrument)
+                    QuoteRoute.TencentUs -> fetchUs(req.instrument)
+                    QuoteRoute.TencentHk -> fetchHk(req.instrument)
+                    is QuoteRoute.Unknown -> error("未知行情源: ${route.source}")
+                    else -> error("unexpected route")
+                  }
+                } to req
+              }
+            }
+
+    val goldDeferred = async { fetchGoldQuotes(required, routes) }
+
+    // Await every stage, then merge the fragments in a fixed order.
+    val fxResult = fxDeferred?.await()
+    val fundResult = fundDeferred?.await()
+    val individualResults = individualDeferreds.awaitAll()
+    val goldFragments = goldDeferred.await()
+
+    if (cachedFxRates != null) {
+      fxRates.putAll(cachedFxRates)
+      logs += "fx cached: ${fxCurrencies.joinToString(",")}"
+    } else if (fxResult != null) {
+      val rates = fxResult.getOrNull()?.rates
+      if (rates != null) {
         fxCurrencies.forEach { currency ->
           val rate = rates[currency]
           if (rate == null) {
@@ -121,49 +241,29 @@ class QuoteService(
         if (failures.none { it.kind == QuoteFailureKind.FX }) {
           logs += "fx ok: ${fxCurrencies.joinToString(",")}"
         }
-      } catch (t: Throwable) {
-        fxCurrencies.forEach { currency ->
-          failures += fxFailure(currency, t.message ?: "汇率请求失败", now())
-        }
-        logs += "fx failed: ${t.message}"
+      } else {
+        val message = fxResult.exceptionOrNull()?.message ?: "汇率请求失败"
+        fxCurrencies.forEach { currency -> failures += fxFailure(currency, message, now()) }
+        logs += "fx failed: $message"
       }
     }
 
-    // Manual prices.
-    required
-        .filter { routes[it.instrument.id] == QuoteRoute.Manual }
-        .forEach { req ->
-          val price = req.instrument.quote.manualPrice
-          if (price == null || price.signum() <= 0) {
-            failures +=
-                failure(
-                    req,
-                    QuoteFailureKind.MANUAL_PRICE_MISSING,
-                    "manual",
-                    "未配置手工价格",
-                    now(),
-                )
-            logs += "manual missing: ${req.instrument.code}"
-          } else {
-            quotes[req.instrument.id] =
-                Quote(
-                    instrumentId = req.instrument.id,
-                    price = price,
-                    currency = req.instrument.currency,
-                    name = req.instrument.name,
-                    updateTime = "",
-                    source = "manual",
-                )
-            logs += "manual ok: ${req.instrument.code}"
-          }
-        }
+    quotes.putAll(manualQuotes)
+    failures += manualFailures
+    logs += manualLogs
 
-    // Fund batch: one request for all funds.
-    val funds = required.filter { routes[it.instrument.id] == QuoteRoute.FundBatch }
-    if (funds.isNotEmpty()) {
-      try {
-        val byCode = fetchFundBatch(funds.map { it.instrument.code }.distinct())
-        funds.forEach { req ->
+    // Funds: reusable entries keep their cached quote whether the batch ran for other codes or
+    // failed outright.
+    funds.forEach { req ->
+      reused[req.instrument.id]?.let { entry ->
+        quotes[req.instrument.id] = entry.toQuote(req.instrument.id)
+        logs += "fund cached: ${req.instrument.code}"
+      }
+    }
+    if (fundResult != null) {
+      val byCode = fundResult.getOrNull()
+      if (byCode != null) {
+        freshFunds.forEach { req ->
           val item = byCode[req.instrument.code]
           if (item == null) {
             failures +=
@@ -188,74 +288,182 @@ class QuoteService(
             logs += "fund ok: ${req.instrument.code}"
           }
         }
-      } catch (t: Throwable) {
-        funds.forEach {
-          failures +=
-              failure(
-                  it,
-                  QuoteFailureKind.PRICE,
-                  "eastmoney fundmobapi",
-                  t.message ?: "基金批量请求失败",
-                  now(),
-              )
+      } else {
+        val message = fundResult.exceptionOrNull()?.message ?: "基金批量请求失败"
+        freshFunds.forEach {
+          failures += failure(it, QuoteFailureKind.PRICE, "eastmoney fundmobapi", message, now())
         }
-        logs += "fund batch failed: ${t.message}"
+        logs += "fund batch failed: $message"
       }
     }
 
-    // ETF / US / HK / unknown sources: parallel per-instrument requests.
-    val individual = required.filter {
-      routes[it.instrument.id] == QuoteRoute.TencentEtf ||
-          routes[it.instrument.id] == QuoteRoute.TencentUs ||
-          routes[it.instrument.id] == QuoteRoute.TencentHk ||
-          routes[it.instrument.id] is QuoteRoute.Unknown
+    // Individual quotes: cached entries first, then the freshly fetched ones.
+    individual.forEach { req ->
+      reused[req.instrument.id]?.let { entry ->
+        quotes[req.instrument.id] = entry.toQuote(req.instrument.id)
+        logs += "quote cached: ${req.instrument.code} (${entry.source})"
+      }
     }
-    individual
-        .map { req ->
-          async {
-            runCatching {
-              when (val route = routes[req.instrument.id]) {
-                QuoteRoute.TencentEtf -> fetchEtf(req.instrument)
-                QuoteRoute.TencentUs -> fetchUs(req.instrument)
-                QuoteRoute.TencentHk -> fetchHk(req.instrument)
-                is QuoteRoute.Unknown -> error("未知行情源: ${route.source}")
-                else -> error("unexpected route")
-              }
-            } to req
+    individualResults.forEach { (result, req) ->
+      result
+          .onSuccess { quote ->
+            quotes[req.instrument.id] = quote
+            logs += "quote ok: ${req.instrument.code} (${quote.source})"
           }
-        }
-        .awaitAll()
-        .forEach { (result, req) ->
-          result
-              .onSuccess { quote ->
-                quotes[req.instrument.id] = quote
-                logs += "quote ok: ${req.instrument.code} (${quote.source})"
-              }
-              .onFailure { t ->
-                val route = routes[req.instrument.id]
-                failures +=
-                    failure(
-                        req,
-                        QuoteFailureKind.PRICE,
-                        route?.let(::sourceLabel) ?: "unknown",
-                        t.message ?: "行情请求失败",
-                        now(),
-                    )
-                logs += "quote failed: ${req.instrument.code}: ${t.message}"
-              }
-        }
+          .onFailure { t ->
+            val route = routes[req.instrument.id]
+            failures +=
+                failure(
+                    req,
+                    QuoteFailureKind.PRICE,
+                    route?.let(::sourceLabel) ?: "unknown",
+                    t.message ?: "行情请求失败",
+                    now(),
+                )
+            logs += "quote failed: ${req.instrument.code}: ${t.message}"
+          }
+    }
 
     // Gold sources: one request per source, applied to all gold instruments.
-    fetchGoldQuotes(
-        required = required,
-        routes = routes,
-        fxRates = fxRates,
-        quotes = quotes,
-        failures = failures,
-        logs = logs,
-    )
+    val sgeReqs = required.filter { routes[it.instrument.id] == QuoteRoute.GoldSge }
+    goldFragments.sge?.let { result ->
+      result
+          .onSuccess { quote ->
+            sgeReqs.forEach { req ->
+              quotes[req.instrument.id] = quote.copy(instrumentId = req.instrument.id)
+            }
+            logs += "gold ok: SGE"
+          }
+          .onFailure { t ->
+            sgeReqs.forEach {
+              failures +=
+                  failure(
+                      it,
+                      QuoteFailureKind.GOLD,
+                      "eastmoney AU9999",
+                      t.message ?: "黄金价格请求失败",
+                      now(),
+                  )
+            }
+            logs += "gold failed: SGE: ${t.message}"
+          }
+    }
+    val xauReqs = required.filter { routes[it.instrument.id] == QuoteRoute.GoldXau }
+    if (xauReqs.isNotEmpty()) {
+      // XAU is requested in parallel with the FX stage and converted here, once the USD/CNY rate
+      // is known (fresh or reused); a missing rate fails the gold quote regardless of the fetch.
+      val usdCny = fxRates["USD"]
+      if (usdCny == null) {
+        xauReqs.forEach {
+          failures += failure(it, QuoteFailureKind.GOLD, "gold-api XAU", "缺少 USD/CNY 汇率", now())
+        }
+        logs += "gold failed: XAU: missing USD/CNY"
+      } else {
+        goldFragments.xauUsdPerOz?.let { result ->
+          result
+              .onSuccess { usdPerOz ->
+                val quote = xauQuote(usdPerOz, usdCny)
+                xauReqs.forEach { req ->
+                  quotes[req.instrument.id] = quote.copy(instrumentId = req.instrument.id)
+                }
+                logs += "gold ok: XAU"
+              }
+              .onFailure { t ->
+                xauReqs.forEach {
+                  failures +=
+                      failure(
+                          it,
+                          QuoteFailureKind.GOLD,
+                          "gold-api XAU",
+                          t.message ?: "XAU 价格请求失败",
+                          now(),
+                      )
+                }
+                logs += "gold failed: XAU: ${t.message}"
+              }
+        }
+      }
+    }
+
+    // Persist fresh quotes back into the cache. The save merges: reused entries keep their
+    // original fetchedAt, and entries for instruments outside this fetch (e.g. a partial
+    // fetchQuoteFor run) stay untouched.
+    if (cacheStore != null) {
+      val fetchedAt = now()
+      val freshEntries =
+          quotes
+              .filterKeys { it !in reused }
+              .mapNotNull { (id, quote) ->
+                val routeKey =
+                    routes[id]?.let(QuoteReuse::cacheableRouteKey) ?: return@mapNotNull null
+                id to
+                    QuoteCacheEntry(
+                        price = quote.price.toPlainString(),
+                        currency = quote.currency,
+                        name = quote.name,
+                        updateTime = quote.updateTime,
+                        source = quote.source,
+                        route = routeKey,
+                        fetchedAt = fetchedAt,
+                    )
+              }
+      val fxFresh = fxResult?.getOrNull()
+      if (freshEntries.isNotEmpty() || fxFresh != null) {
+        var updated = cache.copy(updatedAt = fetchedAt)
+        if (fxFresh != null) {
+          updated =
+              updated.copy(
+                  fx =
+                      FxCache(
+                          rates = fxFresh.rates.mapValues { (_, rate) -> rate.toPlainString() },
+                          lastUpdateUnix = fxFresh.lastUpdateUnix,
+                          nextUpdateUnix = fxFresh.nextUpdateUnix,
+                          fetchedAt = fetchedAt,
+                      )
+              )
+        }
+        if (freshEntries.isNotEmpty()) {
+          updated = updated.copy(entries = updated.entries + freshEntries)
+        }
+        cacheStore.save(updated)
+      }
+    }
+
+    logs +=
+        "quote fetch: ${System.currentTimeMillis() - startedAtMs}ms, reused=${reused.size}, force=$force"
 
     QuoteSnapshot(quotes = quotes, fxRates = fxRates, failures = failures, logs = logs)
+  }
+
+  /**
+   * The cached entries whose source's publication schedule proves the price has not moved since the
+   * last fetch, so the network can be skipped for them. A route change or a corrupted entry
+   * invalidates the cache for that instrument.
+   */
+  private fun reusableEntries(
+      required: List<RequiredInstrument>,
+      routes: Map<String, QuoteRoute>,
+      cache: QuoteCache,
+      scheduleMoment: ZonedDateTime,
+  ): Map<String, QuoteCacheEntry> {
+    val result = linkedMapOf<String, QuoteCacheEntry>()
+    required.forEach { req ->
+      val route = routes[req.instrument.id] ?: return@forEach
+      val routeKey = QuoteReuse.cacheableRouteKey(route) ?: return@forEach
+      val entry = cache.entries[req.instrument.id] ?: return@forEach
+      if (entry.route != routeKey) return@forEach
+      val price = runCatching { BigDecimal(entry.price) }.getOrNull() ?: return@forEach
+      if (price.signum() <= 0) return@forEach
+      val ok =
+          when (route) {
+            QuoteRoute.FundBatch -> QuoteReuse.canReuseFund(entry, scheduleMoment)
+            QuoteRoute.TencentEtf -> QuoteReuse.canReuseCnSession(entry.fetchedAt, scheduleMoment)
+            QuoteRoute.TencentHk -> QuoteReuse.canReuseHkSession(entry.fetchedAt, scheduleMoment)
+            else -> false
+          }
+      if (ok) result[req.instrument.id] = entry
+    }
+    return result
   }
 
   /**
@@ -280,68 +488,38 @@ class QuoteService(
         else -> null
       }
 
+  /**
+   * Gold quotes are never reused (the prices move continuously), so this stage always requests. XAU
+   * is fetched in USD and converted to CNY by the caller once the FX fragment is merged, so the
+   * gold stage runs fully in parallel with the FX stage instead of waiting for it.
+   */
   private suspend fun fetchGoldQuotes(
       required: List<RequiredInstrument>,
       routes: Map<String, QuoteRoute>,
-      fxRates: Map<String, BigDecimal>,
-      quotes: MutableMap<String, Quote>,
-      failures: MutableList<QuoteFailure>,
-      logs: MutableList<String>,
-  ) {
+  ): GoldFragments {
     val sge = required.filter { routes[it.instrument.id] == QuoteRoute.GoldSge }
-    if (sge.isNotEmpty()) {
-      try {
-        val quote = fetchGoldSge()
-        sge.forEach { req ->
-          quotes[req.instrument.id] = quote.copy(instrumentId = req.instrument.id)
-        }
-        logs += "gold ok: SGE"
-      } catch (t: Throwable) {
-        sge.forEach {
-          failures +=
-              failure(
-                  it,
-                  QuoteFailureKind.GOLD,
-                  "eastmoney AU9999",
-                  t.message ?: "黄金价格请求失败",
-                  now(),
-              )
-        }
-        logs += "gold failed: SGE: ${t.message}"
-      }
-    }
+    val sgeResult = if (sge.isEmpty()) null else runCatching { fetchGoldSge() }
 
     val xau = required.filter { routes[it.instrument.id] == QuoteRoute.GoldXau }
-    if (xau.isNotEmpty()) {
-      val usdCny = fxRates["USD"]
-      if (usdCny == null) {
-        xau.forEach {
-          failures += failure(it, QuoteFailureKind.GOLD, "gold-api XAU", "缺少 USD/CNY 汇率", now())
-        }
-        logs += "gold failed: XAU: missing USD/CNY"
-      } else {
-        try {
-          val quote = fetchGoldXau(usdCny)
-          xau.forEach { req ->
-            quotes[req.instrument.id] = quote.copy(instrumentId = req.instrument.id)
-          }
-          logs += "gold ok: XAU"
-        } catch (t: Throwable) {
-          xau.forEach {
-            failures +=
-                failure(
-                    it,
-                    QuoteFailureKind.GOLD,
-                    "gold-api XAU",
-                    t.message ?: "XAU 价格请求失败",
-                    now(),
-                )
-          }
-          logs += "gold failed: XAU: ${t.message}"
-        }
-      }
-    }
+    val xauResult = if (xau.isEmpty()) null else runCatching { fetchGoldXauUsdPerOz() }
+    return GoldFragments(sge = sgeResult, xauUsdPerOz = xauResult)
   }
+
+  private data class GoldFragments(
+      val sge: Result<Quote>?,
+      val xauUsdPerOz: Result<BigDecimal>?,
+  )
+
+  /** Rebuilds a Quote from a cache entry; entries are validated before they are reused. */
+  private fun QuoteCacheEntry.toQuote(instrumentId: String) =
+      Quote(
+          instrumentId = instrumentId,
+          price = BigDecimal(price),
+          currency = currency,
+          name = name,
+          updateTime = updateTime,
+          source = source,
+      )
 
   private fun requiredInstruments(
       data: PortfolioData,
@@ -366,14 +544,25 @@ class QuoteService(
     }
   }
 
-  private suspend fun fetchFx(): Map<String, BigDecimal> {
+  /** The FX fragment plus the publisher's own update stamps, kept for the reuse window. */
+  private data class FxFetch(
+      val rates: Map<String, BigDecimal>,
+      val lastUpdateUnix: Long,
+      val nextUpdateUnix: Long,
+  )
+
+  private suspend fun fetchFx(): FxFetch {
     val text = getWithRetry("https://open.er-api.com/v6/latest/USD")
     val root = parseObject(text)
     val rates = root.obj("rates") ?: error("rates missing")
     val cny = rates.decimal("CNY") ?: error("CNY rate missing")
     val hkd = rates.decimal("HKD") ?: error("HKD rate missing")
     val hkdCny = cny.divide(hkd, FX_SCALE, RoundingMode.HALF_UP)
-    return mapOf("USD" to cny, "HKD" to hkdCny)
+    return FxFetch(
+        rates = mapOf("USD" to cny, "HKD" to hkdCny),
+        lastUpdateUnix = (root["time_last_update_unix"] as? JsonPrimitive)?.longOrNull ?: 0,
+        nextUpdateUnix = (root["time_next_update_unix"] as? JsonPrimitive)?.longOrNull ?: 0,
+    )
   }
 
   private suspend fun fetchFundBatch(codes: List<String>): Map<String, FundQuote> {
@@ -490,17 +679,24 @@ class QuoteService(
     )
   }
 
-  private suspend fun fetchGoldXau(usdCny: BigDecimal): Quote {
+  private suspend fun fetchGoldXauUsdPerOz(): BigDecimal {
     val root = parseObject(getWithRetry("https://api.gold-api.com/price/XAU"))
     val usdPerOz = root.decimal("price") ?: error("price missing")
-    // Ounce -> gram conversion uses extra internal precision, then the final
-    // CNY-per-gram price is capped so the conversion does not inflate scales.
+    if (usdPerOz.signum() <= 0) error("price <= 0")
+    return usdPerOz
+  }
+
+  /**
+   * Converts the XAU USD-per-ounce price to CNY per gram. Ounce -> gram conversion uses extra
+   * internal precision, then the final CNY-per-gram price is capped so the conversion does not
+   * inflate scales.
+   */
+  private fun xauQuote(usdPerOz: BigDecimal, usdCny: BigDecimal): Quote {
     val price =
         usdPerOz
             .divide(BigDecimal("31.1035"), 10, RoundingMode.HALF_UP)
             .multiply(usdCny)
             .setScale(CNY_PRICE_SCALE, RoundingMode.HALF_UP)
-    if (price.signum() <= 0) error("price <= 0")
     return Quote(
         instrumentId = "",
         price = price,
@@ -518,7 +714,7 @@ class QuoteService(
         return fetcher.get(url)
       } catch (t: Throwable) {
         last = t
-        if (attempt < retryCount) delay(500)
+        if (attempt < retryCount) delay(250)
       }
     }
     throw last ?: IllegalStateException("request failed: $url")
