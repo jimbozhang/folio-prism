@@ -23,7 +23,6 @@ import com.jimbozhang.folioprism.domain.money.toMoneyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.util.UUID
 import kotlinx.serialization.Serializable
 
 /**
@@ -225,7 +224,7 @@ object WebEventBuilder {
         }
     return listOf(
         TransferEvent(
-            id = if (initial is TransferEvent) initial.id else UUID.randomUUID().toString(),
+            id = if (initial is TransferEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             from = PositionRef(fromInstitutionId, fromInstrument.id),
@@ -264,7 +263,7 @@ object WebEventBuilder {
       error("利息不支持立即转出")
     }
     val amount = positive(draft.incomeAmount, "金额")
-    val incomeId = if (initial is IncomeEvent) initial.id else UUID.randomUUID().toString()
+    val incomeId = if (initial is IncomeEvent) initial.id else Event.newId(data.events)
     val currency: String
     val destination: PositionRef?
     if (draft.immediateWithdrawal) {
@@ -320,7 +319,7 @@ object WebEventBuilder {
         }
     return listOf(
         ExternalEvent(
-            id = if (initial is ExternalEvent) initial.id else UUID.randomUUID().toString(),
+            id = if (initial is ExternalEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             direction = direction,
@@ -357,7 +356,7 @@ object WebEventBuilder {
         }
     return listOf(
         ExpenseEvent(
-            id = if (initial is ExpenseEvent) initial.id else UUID.randomUUID().toString(),
+            id = if (initial is ExpenseEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             position = position,
@@ -389,7 +388,7 @@ object WebEventBuilder {
     val value = nonZero(draft.openingValue, if (cash) "期初金额" else "期初份额")
     return listOf(
         OpeningEvent(
-            id = if (initial is OpeningEvent) initial.id else UUID.randomUUID().toString(),
+            id = if (initial is OpeningEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             position = PositionRef(institutionId, instrument.id),
@@ -413,7 +412,7 @@ object WebEventBuilder {
     val value = nonZero(draft.adjustmentValue, if (cash) "金额增减" else "份额增减")
     return listOf(
         AdjustmentEvent(
-            id = if (initial is AdjustmentEvent) initial.id else UUID.randomUUID().toString(),
+            id = if (initial is AdjustmentEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             position = PositionRef(institutionId, instrument.id),

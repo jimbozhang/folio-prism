@@ -99,7 +99,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 import kotlinx.coroutines.launch
 
 private const val TRANSFER_LOSS_NOTE = "转账损耗"
@@ -913,7 +912,7 @@ internal fun buildEvents(
           }
       val transfer =
           TransferEvent(
-              id = if (initial is TransferEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is TransferEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               from = PositionRef(fromInstitutionId, fromInstrument.id),
@@ -944,7 +943,7 @@ internal fun buildEvents(
         error("分红必须选择来源持仓")
       }
       val amount = positive(form.incomeAmount, "金额")
-      val incomeId = if (initial is IncomeEvent) initial.id else UUID.randomUUID().toString()
+      val incomeId = if (initial is IncomeEvent) initial.id else Event.newId(data.events)
       val currency: String
       val destination: PositionRef?
       if (form.immediateWithdrawal) {
@@ -996,7 +995,7 @@ internal fun buildEvents(
           }
       listOf(
           ExternalEvent(
-              id = if (initial is ExternalEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is ExternalEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               direction = direction,
@@ -1028,7 +1027,7 @@ internal fun buildEvents(
           }
       listOf(
           ExpenseEvent(
-              id = if (initial is ExpenseEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is ExpenseEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = position,
@@ -1057,7 +1056,7 @@ internal fun buildEvents(
       val amount = if (cash) value else null
       listOf(
           OpeningEvent(
-              id = if (initial is OpeningEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is OpeningEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = PositionRef(institutionId, instrument.id),
@@ -1078,7 +1077,7 @@ internal fun buildEvents(
       val deltaAmount = if (cash) value else null
       listOf(
           AdjustmentEvent(
-              id = if (initial is AdjustmentEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is AdjustmentEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = PositionRef(institutionId, instrument.id),
