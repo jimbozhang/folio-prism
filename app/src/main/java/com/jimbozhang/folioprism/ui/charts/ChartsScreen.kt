@@ -86,6 +86,12 @@ import com.jimbozhang.folioprism.domain.calc.DividendStatsCalculator
 import com.jimbozhang.folioprism.domain.calc.EventReplay
 import com.jimbozhang.folioprism.domain.calc.PortfolioSnapshot
 import com.jimbozhang.folioprism.domain.calc.PositionKey
+import com.jimbozhang.folioprism.domain.calc.RealizedInstrument
+import com.jimbozhang.folioprism.domain.calc.RealizedMonth
+import com.jimbozhang.folioprism.domain.calc.RealizedPnlCalculator
+import com.jimbozhang.folioprism.domain.calc.RealizedRecord
+import com.jimbozhang.folioprism.domain.calc.RealizedStats
+import com.jimbozhang.folioprism.domain.calc.RealizedStatsCalculator
 import com.jimbozhang.folioprism.domain.calc.RebalanceCategoryFlow
 import com.jimbozhang.folioprism.domain.calc.RebalanceMonth
 import com.jimbozhang.folioprism.domain.calc.RebalancePair
@@ -140,6 +146,11 @@ import com.jimbozhang.folioprism.ui.theme.FolioGold
 import com.jimbozhang.folioprism.ui.theme.FolioGreen
 import com.jimbozhang.folioprism.ui.theme.FolioInk
 import com.jimbozhang.folioprism.ui.theme.FolioMuted
+import com.jimbozhang.folioprism.ui.transactions.EventDetailDialog
+import com.jimbozhang.folioprism.ui.transactions.EventEditorDialog
+import com.jimbozhang.folioprism.ui.transactions.linkedIdsToRemove
+import com.jimbozhang.folioprism.ui.transactions.realizedColor
+import com.jimbozhang.folioprism.ui.transactions.realizedPnlText
 import com.jimbozhang.folioprism.ui.transactions.shortPosition
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -158,6 +169,7 @@ private enum class ChartType(
   FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
   REBALANCE("调仓统计", Icons.Outlined.SwapVert, needsHistory = false, usesRange = true),
   DIVIDENDS("分红统计", Icons.Outlined.Payments, needsHistory = false, usesRange = true),
+  REALIZED("止盈统计", Icons.AutoMirrored.Outlined.TrendingUp, needsHistory = false, usesRange = true),
   INSTITUTIONS("机构分布", Icons.Outlined.AccountBalance, needsHistory = false, usesRange = false),
   CURRENCIES("币种分布", Icons.Outlined.CurrencyExchange, needsHistory = false, usesRange = false),
 }
@@ -263,6 +275,7 @@ fun ChartsScreen(
     historyState: HistoryUiState,
     onLoadHistory: (LocalDate, LocalDate) -> Unit,
     onSetMergeRelays: (Boolean) -> Unit,
+    onUpdateData: ((PortfolioData) -> PortfolioData) -> Unit,
     contentPadding: PaddingValues,
 ) {
   val positions = remember(data) { EventReplay.replay(data.events) }
@@ -355,6 +368,23 @@ fun ChartsScreen(
             mergeRelays = data.settings.charts.mergeCashRelays,
         )
       }
+  val realizedPnl = remember(data.events) { RealizedPnlCalculator.compute(data) }
+  val realizedStats =
+      remember(data, realizedPnl, quotes.fxRates, range) {
+        RealizedStatsCalculator.calculate(
+            data,
+            realizedPnl,
+            quotes.fxRates,
+            range.from,
+            range.to,
+        )
+      }
+  // Event detail/edit dialogs reached by tapping a realized record; the same
+  // wiring the transactions page uses (delete removes linked events, save
+  // replaces the edited one).
+  var viewingEvent by remember { mutableStateOf<Event?>(null) }
+  var showEventEditor by remember { mutableStateOf(false) }
+  var editingEvent by remember { mutableStateOf<Event?>(null) }
   val dividendInstrumentColors =
       remember(data.instruments, data.settings.categories) {
         data.instruments.associate { ins ->
@@ -521,6 +551,14 @@ fun ChartsScreen(
                 instrumentColors = dividendInstrumentColors,
             )
 
+        ChartType.REALIZED ->
+            realizedContent(
+                stats = realizedStats,
+                onViewRecord = { record ->
+                  viewingEvent = data.events.firstOrNull { it.id == record.eventId }
+                },
+            )
+
         ChartType.INSTITUTIONS -> {
           distributionContent(
               title = "托管机构",
@@ -571,6 +609,52 @@ fun ChartsScreen(
           rawRange = it
           rangeFromDefault = null
           showRangePicker = false
+        },
+    )
+  }
+
+  viewingEvent?.let { event ->
+    EventDetailDialog(
+        data = data,
+        event = event,
+        realizedPnl = realizedPnl[event.id],
+        onDismiss = { viewingEvent = null },
+        onEdit = {
+          viewingEvent = null
+          editingEvent = event
+          showEventEditor = true
+        },
+    )
+  }
+
+  if (showEventEditor) {
+    EventEditorDialog(
+        data = data,
+        quotes = quotes,
+        initial = editingEvent,
+        onDismiss = { showEventEditor = false },
+        onDelete =
+            editingEvent?.let { event ->
+              {
+                val remove = linkedIdsToRemove(data, event)
+                onUpdateData { current ->
+                  current.copy(events = current.events.filterNot { it.id in remove })
+                }
+                showEventEditor = false
+                editingEvent = null
+              }
+            },
+        onSave = { newEvents ->
+          val old = editingEvent
+          onUpdateData { current ->
+            var events = current.events
+            if (old != null) {
+              val remove = linkedIdsToRemove(current, old)
+              events = events.filterNot { it.id in remove }
+            }
+            current.copy(events = events + newEvents)
+          }
+          showEventEditor = false
         },
     )
   }
@@ -1960,6 +2044,251 @@ private fun RebalanceFlowRowItem(record: RebalanceRecord) {
           style = MaterialTheme.typography.labelLarge,
           color = FolioInk,
       )
+    }
+  }
+}
+
+private fun LazyListScope.realizedContent(
+    stats: RealizedStats,
+    onViewRecord: (RealizedRecord) -> Unit,
+) {
+  item {
+    BigValueHeader(
+        label = "区间累计止盈",
+        value = signedCny(stats.totalCny),
+        color = realizedColor(stats.totalCny),
+    )
+  }
+  if (stats.count == 0) {
+    item { EmptyBlock("所选区间内没有已实现的止盈。") }
+    return
+  }
+  item {
+    WhiteBlock {
+      SummaryLine("实现笔数", "${stats.count} 笔")
+      HorizontalDivider(color = FolioDivider)
+      SummaryLine("胜率", "${stats.winCount}/${stats.count}")
+      HorizontalDivider(color = FolioDivider)
+      SummaryLine(
+          "加权收益率",
+          stats.weightedPct?.let(::formatPercentSigned) ?: "--",
+      )
+      HorizontalDivider(color = FolioDivider)
+      SummaryLine("总盈利", signedCny(stats.profitCny), color = FolioGreen)
+      HorizontalDivider(color = FolioDivider)
+      SummaryLine("总亏损", signedCny(stats.lossCny), color = FolioCoral)
+      if (stats.incomplete) {
+        Text(
+            text = "部分卖出缺少价格或汇率，金额可能不完整",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioCoral,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+      }
+    }
+  }
+  item { RealizedMonthlyChart(stats.months) }
+  item {
+    RealizedInstrumentBlock(
+        instruments = stats.instruments,
+        records = stats.records,
+        onView = onViewRecord,
+    )
+  }
+}
+
+/**
+ * Monthly realized P&L bars around a zero axis: gains grow up in green, losses grow down in coral,
+ * with the two regions sharing the height in proportion to the largest side.
+ */
+@Composable
+private fun RealizedMonthlyChart(months: List<RealizedMonth>) {
+  // Calculated oldest-first; draw left to right in calendar order.
+  val ordered = months
+  val maxPos =
+      ordered.map { it.amountCny }.maxOrNull()?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
+  val maxNeg = ordered.map { it.amountCny }.minOrNull()?.abs() ?: BigDecimal.ZERO
+  val combined = maxPos.add(maxNeg)
+  WhiteBlock {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+      SectionTitle("月度止盈")
+      Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
+        val zeroFraction =
+            if (combined.signum() > 0) {
+              maxPos.divide(combined, 10, RoundingMode.HALF_UP).toFloat()
+            } else {
+              0.5f
+            }
+        val zeroY = size.height * zeroFraction
+        val posHeight = zeroY
+        val negHeight = size.height - zeroY
+        val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+        val barWidth = (step * 0.55f).coerceAtLeast(2.dp.toPx())
+        drawLine(
+            color = FolioDivider,
+            start = Offset(0f, zeroY),
+            end = Offset(size.width, zeroY),
+            strokeWidth = 1.dp.toPx(),
+        )
+        ordered.forEachIndexed { index, month ->
+          val amount = month.amountCny
+          if (amount.signum() == 0) return@forEachIndexed
+          val centerX = step * index + step / 2
+          val left = centerX - barWidth / 2
+          if (amount.signum() > 0 && maxPos.signum() > 0) {
+            val barHeight = posHeight * (amount.toFloat() / maxPos.toFloat()).coerceIn(0f, 1f)
+            drawRect(
+                color = FolioGreen,
+                topLeft = Offset(left, zeroY - barHeight),
+                size = Size(barWidth, barHeight),
+            )
+          } else if (amount.signum() < 0 && maxNeg.signum() > 0) {
+            val barHeight = negHeight * (amount.abs().toFloat() / maxNeg.toFloat()).coerceIn(0f, 1f)
+            drawRect(
+                color = FolioCoral,
+                topLeft = Offset(left, zeroY),
+                size = Size(barWidth, barHeight),
+            )
+          }
+        }
+      }
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+            text = ordered.firstOrNull()?.month?.toString() ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+        )
+        Text(
+            text = ordered.lastOrNull()?.month?.toString() ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+        )
+      }
+      if (maxPos.signum() > 0 && maxNeg.signum() > 0) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+          Text(
+              text = "■ 盈利",
+              style = MaterialTheme.typography.labelSmall,
+              color = FolioGreen,
+          )
+          Text(
+              text = "■ 亏损",
+              style = MaterialTheme.typography.labelSmall,
+              color = FolioCoral,
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Realized P&L per instrument, sorted by CNY amount descending. Each row expands to the
+ * instrument's realized transfers (newest first); a record row opens the event detail dialog.
+ */
+@Composable
+private fun RealizedInstrumentBlock(
+    instruments: List<RealizedInstrument>,
+    records: List<RealizedRecord>,
+    onView: (RealizedRecord) -> Unit,
+) {
+  val recordsByInstrument = remember(records) { records.groupBy { it.instrumentId } }
+  var expandedIds by remember(records) { mutableStateOf(emptySet<String>()) }
+  WhiteBlock {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+      SectionTitle("按标的排行")
+      instruments.forEachIndexed { index, instrument ->
+        if (index > 0) {
+          HorizontalDivider(color = FolioDivider)
+        }
+        val expanded = instrument.instrumentId in expandedIds
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .clickable {
+                      expandedIds =
+                          if (expanded) {
+                            expandedIds - instrument.instrumentId
+                          } else {
+                            expandedIds + instrument.instrumentId
+                          }
+                    }
+                    .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+              text = instrument.instrumentLabel,
+              style = MaterialTheme.typography.bodyLarge,
+              color = FolioInk,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+              text = "${instrument.count} 笔",
+              style = MaterialTheme.typography.bodySmall,
+              color = FolioMuted,
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = signedCny(instrument.amountCny),
+                style = MaterialTheme.typography.titleSmall,
+                color = realizedColor(instrument.amountCny),
+            )
+            instrument.weightedPct?.let {
+              Text(
+                  text = formatPercentSigned(it),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = FolioMuted,
+              )
+            }
+          }
+          Spacer(modifier = Modifier.width(6.dp))
+          Icon(
+              imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+              contentDescription = null,
+              tint = FolioMuted,
+              modifier = Modifier.size(20.dp),
+          )
+        }
+        if (expanded) {
+          recordsByInstrument[instrument.instrumentId].orEmpty().forEach { record ->
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .padding(start = 12.dp, end = 0.dp, top = 9.dp, bottom = 9.dp)
+                        .clickable { onView(record) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                  text = shortDate(record.date),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = FolioMuted,
+                  modifier = Modifier.weight(1f),
+              )
+              Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = signedCny(record.amountCny),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = realizedColor(record.amountCny),
+                )
+                Text(
+                    text = realizedPnlText(record.realized, record.currency),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FolioMuted,
+                )
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
