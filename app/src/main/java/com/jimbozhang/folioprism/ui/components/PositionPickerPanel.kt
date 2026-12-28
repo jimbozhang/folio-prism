@@ -83,8 +83,11 @@ fun PositionPickerPanel(
         mutableStateOf(selectedInstitutionId ?: institutions.firstOrNull()?.id)
       }
   var showAll by remember(heldOnlyFilter, eligibleInstrumentIds) { mutableStateOf(false) }
+  // Category filter above the instrument list; reset whenever the picker
+  // targets a different instrument set. Null: no filter.
+  var categoryFilter by remember(instruments, categories) { mutableStateOf<String?>(null) }
   val instrumentListState = rememberLazyListState()
-  LaunchedEffect(institutionId) { instrumentListState.scrollToItem(0) }
+  LaunchedEffect(institutionId, categoryFilter) { instrumentListState.scrollToItem(0) }
 
   // When an asset filter is active, institutions without any matching
   // holding are hidden from the left column.
@@ -99,6 +102,14 @@ fun PositionPickerPanel(
       institutionId = visibleInstitutions.firstOrNull()?.id
     }
   }
+
+  // Category filter: shown when the offered instruments span more than one
+  // category, in the configured category order.
+  val filterCategories =
+      categories
+          .filter { category -> instruments.any { it.categoryId == category.id } }
+          .sortedBy { it.order }
+  val showCategoryFilter = filterCategories.size > 1
 
   val visibleInstruments =
       when {
@@ -119,13 +130,16 @@ fun PositionPickerPanel(
 
         else -> instruments
       }
+  val categoryInstruments =
+      categoryFilter?.let { filter -> visibleInstruments.filter { it.categoryId == filter } }
+          ?: visibleInstruments
   // Instruments are grouped by category in the configured category order,
   // sorted by code within each group. A single-category list (e.g. cash-only
   // pickers) renders without group headers.
   val categoryName = categories.associate { it.id to it.name }
   val categoryOrder = categories.associate { it.id to it.order }
   val instrumentGroups =
-      visibleInstruments
+      categoryInstruments
           .sortedWith(compareBy({ categoryOrder[it.categoryId] ?: Int.MAX_VALUE }, { it.code }))
           .groupBy { it.categoryId }
           .map { (categoryId, items) -> InstrumentGroup(categoryName[categoryId] ?: "其他", items) }
@@ -214,6 +228,33 @@ fun PositionPickerPanel(
           }
           Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(FolioDivider))
           Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            if (showCategoryFilter) {
+              // The right column is narrow, so the filter is a dropdown
+              // rather than a row of chips.
+              Row(
+                  modifier =
+                      Modifier.fillMaxWidth()
+                          .padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                    text = "类别",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = FolioMuted,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                InlineDropdown(
+                    selectedId = categoryFilter ?: "",
+                    options =
+                        listOf("" to "全部类别") +
+                            filterCategories.map { category -> category.id to category.name },
+                    onSelected = { selected -> categoryFilter = selected.ifEmpty { null } },
+                    modifier = Modifier.weight(1f),
+                )
+              }
+              HorizontalDivider(color = FolioDivider)
+            }
+
             if (heldOnlyFilter || eligibleInstrumentIds != null) {
               Row(
                   modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
@@ -253,11 +294,12 @@ fun PositionPickerPanel(
 
             if (visibleInstitutions.isEmpty()) {
               PickerHint("没有包含可用资产的机构，可显示全部资产")
-            } else if (visibleInstruments.isEmpty()) {
+            } else if (categoryInstruments.isEmpty()) {
               PickerHint(
                   when {
                     eligibleInstrumentIds != null && !showAll -> "当前机构暂无可用资产"
                     heldOnlyFilter && !showAll -> "当前机构暂无持仓，可显示全部标的"
+                    categoryFilter != null -> "该类别下暂无标的"
                     else -> "暂无标的"
                   }
               )
@@ -303,10 +345,6 @@ fun PositionPickerPanel(
                         Text(
                             text =
                                 buildString {
-                                  append(
-                                      categoryName[instrument.categoryId] ?: instrument.categoryId
-                                  )
-                                  append(" · ")
                                   append(instrument.currency)
                                   append(" · ")
                                   append(instrument.unit)
