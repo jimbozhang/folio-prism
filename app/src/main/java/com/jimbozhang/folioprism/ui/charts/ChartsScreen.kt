@@ -3,6 +3,7 @@ package com.jimbozhang.folioprism.ui.charts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerId
@@ -82,6 +84,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.price.LivePriceProvider
+import com.jimbozhang.folioprism.domain.calc.DividendMonth
 import com.jimbozhang.folioprism.domain.calc.DividendRecord
 import com.jimbozhang.folioprism.domain.calc.DividendStats
 import com.jimbozhang.folioprism.domain.calc.DividendStatsCalculator
@@ -126,6 +129,7 @@ import com.jimbozhang.folioprism.domain.model.PositionRef
 import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.instrument
 import com.jimbozhang.folioprism.domain.money.toCnyAmount
+import com.jimbozhang.folioprism.domain.money.toMoneyAmount
 import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.HistoryUiState
 import com.jimbozhang.folioprism.ui.components.DateRangePickerDialog
@@ -137,6 +141,7 @@ import com.jimbozhang.folioprism.ui.components.formatCashCny
 import com.jimbozhang.folioprism.ui.components.formatCashNative
 import com.jimbozhang.folioprism.ui.components.formatCny
 import com.jimbozhang.folioprism.ui.components.formatCnyCompact
+import com.jimbozhang.folioprism.ui.components.formatNative
 import com.jimbozhang.folioprism.ui.components.formatPercent
 import com.jimbozhang.folioprism.ui.components.formatPercentSigned
 import com.jimbozhang.folioprism.ui.components.formatQuantity
@@ -567,6 +572,7 @@ fun ChartsScreen(
         ChartType.REALIZED ->
             realizedContent(
                 stats = realizedStats,
+                range = range,
                 onViewRecord = { record ->
                   viewingEvent = data.events.firstOrNull { it.id == record.eventId }
                 },
@@ -1267,6 +1273,14 @@ private fun LazyListScope.dividendsContent(
     }
   }
   item {
+    DividendMonthlyChart(
+        months = stats.monthly,
+        range = range,
+        records = stats.records,
+        onViewRecord = onViewRecord,
+    )
+  }
+  item {
     DividendBarsBlock(
         title = "来源标的",
         range = range,
@@ -1279,26 +1293,6 @@ private fun LazyListScope.dividendsContent(
                   count = group.count,
                   color = instrumentColors[group.id] ?: FolioMuted,
                   flows = group.records,
-              )
-            },
-        total = stats.totalCny,
-        onViewRecord = onViewRecord,
-    )
-  }
-  item {
-    DividendBarsBlock(
-        title = "月度分红",
-        range = range,
-        rows =
-            stats.monthly.map { month ->
-              DividendBarRow(
-                  id = month.month.toString(),
-                  name = "${month.month.year} 年 ${month.month.monthValue} 月",
-                  amountCny = month.amountCny,
-                  count = month.count,
-                  color = FolioGold,
-                  flows =
-                      stats.records.filter { record -> YearMonth.from(record.date) == month.month },
               )
             },
         total = stats.totalCny,
@@ -1332,6 +1326,100 @@ private fun LazyListScope.dividendsContent(
         total = stats.totalCny,
         onViewRecord = onViewRecord,
     )
+  }
+}
+
+/**
+ * Monthly dividend bars: one gold bar per month, scaled to the largest month. Tapping a month's bar
+ * (or its column) expands a list of that month's dividends below; each row opens the event detail.
+ */
+@Composable
+private fun DividendMonthlyChart(
+    months: List<DividendMonth>,
+    range: DateRange,
+    records: List<DividendRecord>,
+    onViewRecord: (String) -> Unit,
+) {
+  // Calculated newest-first; draw left to right in calendar order.
+  val ordered = months.asReversed()
+  val maxAmount = ordered.maxOfOrNull { it.amountCny } ?: BigDecimal.ZERO
+  // Which month is expanded into a dividend list; reset whenever the range changes.
+  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
+  WhiteBlock {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+      SectionTitle("月度分红")
+      Canvas(
+          modifier =
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+                detectTapGestures { tap ->
+                  // Hit-test by column: every month owns an equal-width
+                  // slice, so the whole column height is tappable.
+                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
+                  val month = ordered.getOrNull(index)
+                  if (month != null && month.count > 0) {
+                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  }
+                }
+              }
+      ) {
+        val bottomPad = 1.dp.toPx()
+        val chartHeight = size.height - bottomPad
+        val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+        val barWidth = (step * 0.55f).coerceAtLeast(2.dp.toPx())
+        drawLine(
+            color = FolioDivider,
+            start = Offset(0f, chartHeight),
+            end = Offset(size.width, chartHeight),
+            strokeWidth = 1.dp.toPx(),
+        )
+        ordered.forEachIndexed { index, month ->
+          if (month.count <= 0 || maxAmount.signum() <= 0) return@forEachIndexed
+          if (month.month == expandedMonth) {
+            // Subtle column highlight so the expanded month stays visible.
+            drawRoundRect(
+                color = FolioBlue.copy(alpha = 0.08f),
+                topLeft = Offset(step * index, 0f),
+                size = Size(step, chartHeight),
+                cornerRadius = CornerRadius(6.dp.toPx()),
+            )
+          }
+          val left = step * index + (step - barWidth) / 2
+          val barHeight = chartHeight * (month.amountCny.toFloat() / maxAmount.toFloat())
+          drawRoundedBar(
+              color = FolioGold,
+              left = left,
+              top = chartHeight - barHeight,
+              width = barWidth,
+              height = barHeight,
+              growDown = false,
+          )
+        }
+      }
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+            text = ordered.firstOrNull()?.month?.toString() ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+        )
+        Text(
+            text = ordered.lastOrNull()?.month?.toString() ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = FolioMuted,
+        )
+      }
+      val expandedRecords = expandedMonth?.let { m ->
+        records.filter { YearMonth.from(it.date) == m }
+      }
+      if (expandedRecords != null) {
+        Spacer(modifier = Modifier.height(10.dp))
+        DividendFlowsCard(flows = expandedRecords, onViewRecord = onViewRecord)
+      }
+    }
   }
 }
 
@@ -1634,7 +1722,14 @@ private fun LazyListScope.rebalanceContent(
       }
     }
   }
-  item { RebalanceMonthlyChart(stats.months) }
+  item {
+    RebalanceMonthlyChart(
+        months = stats.months,
+        range = range,
+        records = stats.records,
+        onViewRecord = onViewRecord,
+    )
+  }
   if (stats.categoryFlows.isNotEmpty()) {
     item {
       RebalanceFlowBlock(
@@ -1707,16 +1802,41 @@ private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
   )
 }
 
+/**
+ * Monthly rebalance bar chart. Tapping a month's bar (or its column) expands a list of that month's
+ * rebalancing trades below the legend; each row opens the trade detail.
+ */
 @Composable
-private fun RebalanceMonthlyChart(months: List<RebalanceMonth>) {
+private fun RebalanceMonthlyChart(
+    months: List<RebalanceMonth>,
+    range: DateRange,
+    records: List<RebalanceRecord>,
+    onViewRecord: (String) -> Unit,
+) {
   val ordered = months.asReversed()
   val maxCount = ordered.maxOfOrNull { it.count } ?: 0
   val hasAssetSwap = ordered.any { it.assetToAsset > 0 }
   val swapColor = Color(0xFFB2BEC3)
+  // Which month is expanded into a trade list; reset whenever the range changes.
+  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
       SectionTitle("月度调仓")
-      Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
+      Canvas(
+          modifier =
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+                detectTapGestures { tap ->
+                  // Hit-test by column: every month owns an equal-width
+                  // slice, so the whole column height is tappable.
+                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
+                  val month = ordered.getOrNull(index)
+                  if (month != null && month.count > 0) {
+                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  }
+                }
+              }
+      ) {
         val bottomPad = 1.dp.toPx()
         val chartHeight = size.height - bottomPad
         val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
@@ -1729,6 +1849,15 @@ private fun RebalanceMonthlyChart(months: List<RebalanceMonth>) {
         )
         ordered.forEachIndexed { index, month ->
           if (month.count <= 0 || maxCount <= 0) return@forEachIndexed
+          if (month.month == expandedMonth) {
+            // Subtle column highlight so the expanded month stays visible.
+            drawRoundRect(
+                color = FolioBlue.copy(alpha = 0.08f),
+                topLeft = Offset(step * index, 0f),
+                size = Size(step, chartHeight),
+                cornerRadius = CornerRadius(6.dp.toPx()),
+            )
+          }
           val centerX = step * index + step / 2
           val left = centerX - barWidth / 2
           val segments =
@@ -1744,23 +1873,14 @@ private fun RebalanceMonthlyChart(months: List<RebalanceMonth>) {
             if (segmentIndex == segments.lastIndex) {
               // Only the top of the bar is rounded; the junctions
               // between colors and the baseline stay square.
-              val radius = 2.dp.toPx().coerceAtMost(minOf(barWidth / 2f, height))
-              val path =
-                  Path().apply {
-                    moveTo(left, bottom)
-                    lineTo(left, segmentTop + radius)
-                    quadraticTo(left, segmentTop, left + radius, segmentTop)
-                    lineTo(left + barWidth - radius, segmentTop)
-                    quadraticTo(
-                        left + barWidth,
-                        segmentTop,
-                        left + barWidth,
-                        segmentTop + radius,
-                    )
-                    lineTo(left + barWidth, bottom)
-                    close()
-                  }
-              drawPath(path, color = color)
+              drawRoundedBar(
+                  color = color,
+                  left = left,
+                  top = segmentTop,
+                  width = barWidth,
+                  height = height,
+                  growDown = false,
+              )
             } else {
               drawRect(
                   color = color,
@@ -1807,6 +1927,13 @@ private fun RebalanceMonthlyChart(months: List<RebalanceMonth>) {
               color = swapColor,
           )
         }
+      }
+      val expandedRecords = expandedMonth?.let { m ->
+        records.filter { YearMonth.from(it.date) == m }
+      }
+      if (expandedRecords != null) {
+        Spacer(modifier = Modifier.height(10.dp))
+        RebalanceFlowsCard(flows = expandedRecords, onViewRecord = onViewRecord)
       }
     }
   }
@@ -1855,11 +1982,9 @@ private fun RebalanceFlowBlock(
             onToggle = { expandedId = if (expanded) null else flow.categoryId },
         )
         if (expanded) {
+          // 调仓流向 lists the trades flowing INTO the category, not out of it.
           RebalanceFlowsCard(
-              flows =
-                  records.filter {
-                    it.fromCategoryId == flow.categoryId || it.toCategoryId == flow.categoryId
-                  },
+              flows = records.filter { it.toCategoryId == flow.categoryId },
               modifier = Modifier.padding(horizontal = 16.dp),
               onViewRecord = onViewRecord,
           )
@@ -1973,6 +2098,37 @@ private fun signedCny(value: BigDecimal): String =
       else -> formatCny(value)
     }
 
+/**
+ * A bar with only its data-end corners rounded: the top for bars growing up from the baseline, the
+ * bottom for bars growing down below a zero axis. The baseline end stays square.
+ */
+private fun DrawScope.drawRoundedBar(
+    color: Color,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    growDown: Boolean,
+) {
+  val radius = 2.dp.toPx().coerceAtMost(minOf(width / 2f, height))
+  val baseline = if (growDown) top else top + height
+  val dataEnd = if (growDown) top + height else top
+  // Straight edges stop one radius short of the data end; the quadratic then curves outward
+  // to the corner, so this offset must point back toward the baseline.
+  val sign = if (growDown) -1f else 1f
+  val path =
+      Path().apply {
+        moveTo(left, baseline)
+        lineTo(left, dataEnd + sign * radius)
+        quadraticTo(left, dataEnd, left + radius, dataEnd)
+        lineTo(left + width - radius, dataEnd)
+        quadraticTo(left + width, dataEnd, left + width, dataEnd + sign * radius)
+        lineTo(left + width, baseline)
+        close()
+      }
+  drawPath(path, color = color)
+}
+
 @Composable
 private fun RebalancePairsBlock(
     pairs: List<RebalancePair>,
@@ -2038,8 +2194,8 @@ private fun RebalancePairsBlock(
 }
 
 /**
- * Drill-down card below an expanded 调仓流向 / 调仓方向 row: every rebalancing trade in that slice, newest
- * first, with both instruments and the sold-leg CNY value.
+ * Drill-down card below an expanded 月度调仓 bar, 调仓流向 row, or 调仓方向 row: every rebalancing trade in
+ * that slice, newest first, with both instruments and the sold-leg CNY value.
  */
 @Composable
 private fun RebalanceFlowsCard(
@@ -2118,6 +2274,7 @@ private fun RebalanceFlowRowItem(record: RebalanceRecord, onView: () -> Unit) {
 
 private fun LazyListScope.realizedContent(
     stats: RealizedStats,
+    range: DateRange,
     onViewRecord: (RealizedRecord) -> Unit,
 ) {
   item {
@@ -2155,7 +2312,14 @@ private fun LazyListScope.realizedContent(
       }
     }
   }
-  item { RealizedMonthlyChart(stats.months) }
+  item {
+    RealizedMonthlyChart(
+        months = stats.months,
+        range = range,
+        records = stats.records,
+        onViewRecord = onViewRecord,
+    )
+  }
   item {
     RealizedInstrumentBlock(
         instruments = stats.instruments,
@@ -2167,20 +2331,43 @@ private fun LazyListScope.realizedContent(
 
 /**
  * Monthly realized P&L bars around a zero axis: gains grow up in green, losses grow down in coral,
- * with the two regions sharing the height in proportion to the largest side.
+ * with the two regions sharing the height in proportion to the largest side. Tapping a month's bar
+ * (or its column) expands a list of that month's realized trades below; each row opens the trade
+ * detail.
  */
 @Composable
-private fun RealizedMonthlyChart(months: List<RealizedMonth>) {
+private fun RealizedMonthlyChart(
+    months: List<RealizedMonth>,
+    range: DateRange,
+    records: List<RealizedRecord>,
+    onViewRecord: (RealizedRecord) -> Unit,
+) {
   // Calculated oldest-first; draw left to right in calendar order.
   val ordered = months
   val maxPos =
       ordered.map { it.amountCny }.maxOrNull()?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
   val maxNeg = ordered.map { it.amountCny }.minOrNull()?.abs() ?: BigDecimal.ZERO
   val combined = maxPos.add(maxNeg)
+  // Which month is expanded into a trade list; reset whenever the range changes.
+  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
       SectionTitle("月度止盈")
-      Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
+      Canvas(
+          modifier =
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+                detectTapGestures { tap ->
+                  // Hit-test by column: every month owns an equal-width
+                  // slice, so the whole column height is tappable.
+                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
+                  val month = ordered.getOrNull(index)
+                  if (month != null && month.count > 0) {
+                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  }
+                }
+              }
+      ) {
         val zeroFraction =
             if (combined.signum() > 0) {
               maxPos.divide(combined, 10, RoundingMode.HALF_UP).toFloat()
@@ -2201,21 +2388,36 @@ private fun RealizedMonthlyChart(months: List<RealizedMonth>) {
         ordered.forEachIndexed { index, month ->
           val amount = month.amountCny
           if (amount.signum() == 0) return@forEachIndexed
+          if (month.month == expandedMonth) {
+            // Subtle column highlight so the expanded month stays visible.
+            drawRoundRect(
+                color = FolioBlue.copy(alpha = 0.08f),
+                topLeft = Offset(step * index, 0f),
+                size = Size(step, size.height),
+                cornerRadius = CornerRadius(6.dp.toPx()),
+            )
+          }
           val centerX = step * index + step / 2
           val left = centerX - barWidth / 2
           if (amount.signum() > 0 && maxPos.signum() > 0) {
             val barHeight = posHeight * (amount.toFloat() / maxPos.toFloat()).coerceIn(0f, 1f)
-            drawRect(
+            drawRoundedBar(
                 color = FolioGreen,
-                topLeft = Offset(left, zeroY - barHeight),
-                size = Size(barWidth, barHeight),
+                left = left,
+                top = zeroY - barHeight,
+                width = barWidth,
+                height = barHeight,
+                growDown = false,
             )
           } else if (amount.signum() < 0 && maxNeg.signum() > 0) {
             val barHeight = negHeight * (amount.abs().toFloat() / maxNeg.toFloat()).coerceIn(0f, 1f)
-            drawRect(
+            drawRoundedBar(
                 color = FolioCoral,
-                topLeft = Offset(left, zeroY),
-                size = Size(barWidth, barHeight),
+                left = left,
+                top = zeroY,
+                width = barWidth,
+                height = barHeight,
+                growDown = true,
             )
           }
         }
@@ -2251,13 +2453,79 @@ private fun RealizedMonthlyChart(months: List<RealizedMonth>) {
           )
         }
       }
+      val expandedRecords = expandedMonth?.let { m ->
+        records.filter { YearMonth.from(it.date) == m }
+      }
+      if (expandedRecords != null) {
+        Spacer(modifier = Modifier.height(10.dp))
+        RealizedRecordListCard(records = expandedRecords, onView = onViewRecord)
+      }
     }
   }
 }
 
 /**
+ * Drill-down card below an expanded 月度止盈 bar: every realized trade of that month, newest first,
+ * with the instrument label and date on the left, the CNY amount and realized percentage on the
+ * right; a row opens the trade detail.
+ */
+@Composable
+private fun RealizedRecordListCard(
+    records: List<RealizedRecord>,
+    onView: (RealizedRecord) -> Unit,
+) {
+  Column(
+      modifier =
+          Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFFF5F5F5))
+  ) {
+    records
+        .sortedByDescending { it.date }
+        .forEachIndexed { index, record ->
+          if (index > 0) {
+            HorizontalDivider(color = FolioDivider)
+          }
+          Row(
+              modifier =
+                  Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).clickable {
+                    onView(record)
+                  },
+              verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                  text = record.instrumentLabel,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = FolioInk,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                  text = record.date.toString(),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = FolioMuted,
+              )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+              Text(
+                  text = signedCny(record.amountCny),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = realizedColor(record.amountCny),
+              )
+              Text(
+                  text = realizedPnlText(record.realized, record.currency),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = FolioMuted,
+              )
+            }
+          }
+        }
+  }
+}
+
+/**
  * Realized P&L per instrument, sorted by CNY amount descending. Each row expands to the
- * instrument's realized transfers (newest first); a record row opens the event detail dialog.
+ * instrument's realized transfers (newest first), each showing the date and the disposal proceeds
+ * in the native currency; a record row opens the event detail dialog.
  */
 @Composable
 private fun RealizedInstrumentBlock(
@@ -2335,12 +2603,23 @@ private fun RealizedInstrumentBlock(
                         .clickable { onView(record) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                  text = shortDate(record.date),
-                  style = MaterialTheme.typography.bodySmall,
-                  color = FolioMuted,
-                  modifier = Modifier.weight(1f),
-              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = shortDate(record.date),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FolioMuted,
+                )
+                Text(
+                    text =
+                        "卖出 " +
+                            formatNative(
+                                (record.realized.cost + record.realized.amount).toMoneyAmount(),
+                                record.currency,
+                            ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FolioMuted,
+                )
+              }
               Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = signedCny(record.amountCny),
