@@ -84,7 +84,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.price.LivePriceProvider
-import com.jimbozhang.folioprism.domain.calc.DividendMonth
 import com.jimbozhang.folioprism.domain.calc.DividendRecord
 import com.jimbozhang.folioprism.domain.calc.DividendStats
 import com.jimbozhang.folioprism.domain.calc.DividendStatsCalculator
@@ -92,13 +91,12 @@ import com.jimbozhang.folioprism.domain.calc.EventReplay
 import com.jimbozhang.folioprism.domain.calc.PortfolioSnapshot
 import com.jimbozhang.folioprism.domain.calc.PositionKey
 import com.jimbozhang.folioprism.domain.calc.RealizedInstrument
-import com.jimbozhang.folioprism.domain.calc.RealizedMonth
 import com.jimbozhang.folioprism.domain.calc.RealizedPnlCalculator
 import com.jimbozhang.folioprism.domain.calc.RealizedRecord
 import com.jimbozhang.folioprism.domain.calc.RealizedStats
 import com.jimbozhang.folioprism.domain.calc.RealizedStatsCalculator
 import com.jimbozhang.folioprism.domain.calc.RebalanceCategoryFlow
-import com.jimbozhang.folioprism.domain.calc.RebalanceMonth
+import com.jimbozhang.folioprism.domain.calc.RebalanceDirection
 import com.jimbozhang.folioprism.domain.calc.RebalancePair
 import com.jimbozhang.folioprism.domain.calc.RebalanceRecord
 import com.jimbozhang.folioprism.domain.calc.RebalanceStats
@@ -161,6 +159,7 @@ import com.jimbozhang.folioprism.ui.transactions.realizedPnlText
 import com.jimbozhang.folioprism.ui.transactions.shortPosition
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlin.math.roundToInt
@@ -173,12 +172,12 @@ private enum class ChartType(
 ) {
   ASSETS("资产走势", Icons.AutoMirrored.Outlined.ShowChart, needsHistory = true, usesRange = true),
   CATEGORY_PNL("类别盈亏", Icons.Outlined.PieChart, needsHistory = true, usesRange = true),
-  FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
   REBALANCE("调仓统计", Icons.Outlined.SwapVert, needsHistory = false, usesRange = true),
   DIVIDENDS("分红统计", Icons.Outlined.Wallet, needsHistory = false, usesRange = true),
   REALIZED("止盈统计", Icons.Outlined.Payments, needsHistory = false, usesRange = true),
   INSTITUTIONS("机构分布", Icons.Outlined.AccountBalance, needsHistory = false, usesRange = false),
   CURRENCIES("币种分布", Icons.Outlined.CurrencyExchange, needsHistory = false, usesRange = false),
+  FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
 }
 
 /**
@@ -1272,14 +1271,7 @@ private fun LazyListScope.dividendsContent(
       }
     }
   }
-  item {
-    DividendMonthlyChart(
-        months = stats.monthly,
-        range = range,
-        records = stats.records,
-        onViewRecord = onViewRecord,
-    )
-  }
+  item { DividendMonthlyChart(range = range, records = stats.records, onViewRecord = onViewRecord) }
   item {
     DividendBarsBlock(
         title = "来源标的",
@@ -1330,42 +1322,47 @@ private fun LazyListScope.dividendsContent(
 }
 
 /**
- * Monthly dividend bars: one gold bar per month, scaled to the largest month. Tapping a month's bar
- * (or its column) expands a list of that month's dividends below; each row opens the event detail.
+ * Dividend bars over adaptive time buckets (see [bucketGranularity]): one gold bar per bucket,
+ * scaled to the largest bucket. Tapping a bar (or its column) expands a list of that bucket's
+ * dividends below; each row opens the event detail.
  */
 @Composable
 private fun DividendMonthlyChart(
-    months: List<DividendMonth>,
     range: DateRange,
     records: List<DividendRecord>,
     onViewRecord: (String) -> Unit,
 ) {
-  // Calculated newest-first; draw left to right in calendar order.
-  val ordered = months.asReversed()
-  val maxAmount = ordered.maxOfOrNull { it.amountCny } ?: BigDecimal.ZERO
-  // Which month is expanded into a dividend list; reset whenever the range changes.
-  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
+  val granularity = remember(range) { bucketGranularity(range) }
+  // Buckets are oldest-first, so the chart draws left to right in calendar order.
+  val buckets = remember(records, range) { bucketRecords(range, records) { it.date } }
+  val amounts =
+      remember(buckets) {
+        buckets.map { bucket -> bucket to bucket.records.sumOf { it.amountCny } }
+      }
+  val maxAmount = amounts.maxOfOrNull { (_, amount) -> amount } ?: BigDecimal.ZERO
+  // Which bucket is expanded into a dividend list; reset whenever the range changes.
+  var expandedStart by remember(range) { mutableStateOf<LocalDate?>(null) }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-      SectionTitle("月度分红")
+      SectionTitle(bucketTitle("分红", granularity))
       Canvas(
           modifier =
-              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(buckets) {
                 detectTapGestures { tap ->
-                  // Hit-test by column: every month owns an equal-width
+                  // Hit-test by column: every bucket owns an equal-width
                   // slice, so the whole column height is tappable.
-                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
                   val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
-                  val month = ordered.getOrNull(index)
-                  if (month != null && month.count > 0) {
-                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  val bucket = buckets.getOrNull(index)
+                  if (bucket != null) {
+                    expandedStart = if (expandedStart == bucket.start) null else bucket.start
                   }
                 }
               }
       ) {
         val bottomPad = 1.dp.toPx()
         val chartHeight = size.height - bottomPad
-        val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+        val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
         val barWidth = (step * 0.55f).coerceAtLeast(2.dp.toPx())
         drawLine(
             color = FolioDivider,
@@ -1373,10 +1370,10 @@ private fun DividendMonthlyChart(
             end = Offset(size.width, chartHeight),
             strokeWidth = 1.dp.toPx(),
         )
-        ordered.forEachIndexed { index, month ->
-          if (month.count <= 0 || maxAmount.signum() <= 0) return@forEachIndexed
-          if (month.month == expandedMonth) {
-            // Subtle column highlight so the expanded month stays visible.
+        amounts.forEachIndexed { index, (bucket, amount) ->
+          if (amount.signum() <= 0 || maxAmount.signum() <= 0) return@forEachIndexed
+          if (bucket.start == expandedStart) {
+            // Subtle column highlight so the expanded bucket stays visible.
             drawRoundRect(
                 color = FolioBlue.copy(alpha = 0.08f),
                 topLeft = Offset(step * index, 0f),
@@ -1385,7 +1382,7 @@ private fun DividendMonthlyChart(
             )
           }
           val left = step * index + (step - barWidth) / 2
-          val barHeight = chartHeight * (month.amountCny.toFloat() / maxAmount.toFloat())
+          val barHeight = chartHeight * (amount.toFloat() / maxAmount.toFloat())
           drawRoundedBar(
               color = FolioGold,
               left = left,
@@ -1402,22 +1399,20 @@ private fun DividendMonthlyChart(
           horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-            text = ordered.firstOrNull()?.month?.toString() ?: "",
+            text = buckets.firstOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
         Text(
-            text = ordered.lastOrNull()?.month?.toString() ?: "",
+            text = buckets.lastOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
       }
-      val expandedRecords = expandedMonth?.let { m ->
-        records.filter { YearMonth.from(it.date) == m }
-      }
-      if (expandedRecords != null) {
+      val expanded = buckets.firstOrNull { it.start == expandedStart }
+      if (expanded != null) {
         Spacer(modifier = Modifier.height(10.dp))
-        DividendFlowsCard(flows = expandedRecords, onViewRecord = onViewRecord)
+        DividendFlowsCard(flows = expanded.records, onViewRecord = onViewRecord)
       }
     }
   }
@@ -1468,6 +1463,8 @@ private fun DividendBarRowItem(
       } else {
         BigDecimal.ZERO
       }
+  // Two-line row so the instrument name keeps nearly the full width: line one is the name with
+  // the expand arrow, line two pairs the count and share on the left with the amount on the right.
   Column(modifier = Modifier.padding(vertical = 10.dp).clickable(onClick = onToggle)) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(row.color))
@@ -1476,20 +1473,9 @@ private fun DividendBarRowItem(
           text = row.name,
           style = MaterialTheme.typography.bodyLarge,
           color = FolioInk,
-          maxLines = 1,
+          maxLines = 2,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
-      )
-      Text(
-          text = formatCashCny(row.amountCny),
-          style = MaterialTheme.typography.titleSmall,
-          color = FolioInk,
-      )
-      Spacer(modifier = Modifier.width(8.dp))
-      Text(
-          text = formatPercent(share),
-          style = MaterialTheme.typography.bodySmall,
-          color = FolioMuted,
       )
       Spacer(modifier = Modifier.width(6.dp))
       Icon(
@@ -1500,12 +1486,19 @@ private fun DividendBarRowItem(
       )
     }
     Spacer(modifier = Modifier.height(3.dp))
-    Text(
-        text = "${row.count} 笔",
-        style = MaterialTheme.typography.bodySmall,
-        color = FolioMuted,
-        modifier = Modifier.padding(start = 16.dp),
-    )
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+          text = "${row.count} 笔 · ${formatPercent(share)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = FolioMuted,
+          modifier = Modifier.padding(start = 16.dp).weight(1f),
+      )
+      Text(
+          text = formatCashCny(row.amountCny),
+          style = MaterialTheme.typography.titleSmall,
+          color = FolioInk,
+      )
+    }
     Spacer(modifier = Modifier.height(7.dp))
     Box(
         modifier =
@@ -1723,12 +1716,7 @@ private fun LazyListScope.rebalanceContent(
     }
   }
   item {
-    RebalanceMonthlyChart(
-        months = stats.months,
-        range = range,
-        records = stats.records,
-        onViewRecord = onViewRecord,
-    )
+    RebalanceMonthlyChart(range = range, records = stats.records, onViewRecord = onViewRecord)
   }
   if (stats.categoryFlows.isNotEmpty()) {
     item {
@@ -1803,43 +1791,58 @@ private fun RebalanceFootnote(stats: RebalanceStats, mergeRelays: Boolean) {
 }
 
 /**
- * Monthly rebalance bar chart. Tapping a month's bar (or its column) expands a list of that month's
- * rebalancing trades below the legend; each row opens the trade detail.
+ * Rebalance bar chart over adaptive time buckets (see [bucketGranularity]). Bars are stacked by
+ * trade direction. Tapping a bar (or its column) expands a list of that bucket's rebalancing trades
+ * below the legend; each row opens the trade detail.
  */
 @Composable
 private fun RebalanceMonthlyChart(
-    months: List<RebalanceMonth>,
     range: DateRange,
     records: List<RebalanceRecord>,
     onViewRecord: (String) -> Unit,
 ) {
-  val ordered = months.asReversed()
-  val maxCount = ordered.maxOfOrNull { it.count } ?: 0
-  val hasAssetSwap = ordered.any { it.assetToAsset > 0 }
+  val granularity = remember(range) { bucketGranularity(range) }
+  val buckets = remember(records, range) { bucketRecords(range, records) { it.date } }
+  // Direction counts per bucket, feeding the stacked segments.
+  val bars =
+      remember(buckets) {
+        buckets.map { bucket ->
+          val counts =
+              Triple(
+                  bucket.records.count { it.direction == RebalanceDirection.ASSET_TO_ASSET },
+                  bucket.records.count { it.direction == RebalanceDirection.ASSET_TO_CASH },
+                  bucket.records.count { it.direction == RebalanceDirection.CASH_TO_ASSET },
+              )
+          counts to bucket
+        }
+      }
+  val maxCount =
+      bars.maxOfOrNull { (counts, _) -> counts.first + counts.second + counts.third } ?: 0
+  val hasAssetSwap = bars.any { (counts, _) -> counts.first > 0 }
   val swapColor = Color(0xFFB2BEC3)
-  // Which month is expanded into a trade list; reset whenever the range changes.
-  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
+  // Which bucket is expanded into a trade list; reset whenever the range changes.
+  var expandedStart by remember(range) { mutableStateOf<LocalDate?>(null) }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-      SectionTitle("月度调仓")
+      SectionTitle(bucketTitle("调仓", granularity))
       Canvas(
           modifier =
-              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(buckets) {
                 detectTapGestures { tap ->
-                  // Hit-test by column: every month owns an equal-width
+                  // Hit-test by column: every bucket owns an equal-width
                   // slice, so the whole column height is tappable.
-                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
                   val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
-                  val month = ordered.getOrNull(index)
-                  if (month != null && month.count > 0) {
-                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  val bucket = buckets.getOrNull(index)
+                  if (bucket != null && bucket.records.isNotEmpty()) {
+                    expandedStart = if (expandedStart == bucket.start) null else bucket.start
                   }
                 }
               }
       ) {
         val bottomPad = 1.dp.toPx()
         val chartHeight = size.height - bottomPad
-        val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+        val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
         val barWidth = (step * 0.55f).coerceAtLeast(2.dp.toPx())
         drawLine(
             color = FolioDivider,
@@ -1847,10 +1850,11 @@ private fun RebalanceMonthlyChart(
             end = Offset(size.width, chartHeight),
             strokeWidth = 1.dp.toPx(),
         )
-        ordered.forEachIndexed { index, month ->
-          if (month.count <= 0 || maxCount <= 0) return@forEachIndexed
-          if (month.month == expandedMonth) {
-            // Subtle column highlight so the expanded month stays visible.
+        bars.forEachIndexed { index, (counts, bucket) ->
+          val total = counts.first + counts.second + counts.third
+          if (total <= 0 || maxCount <= 0) return@forEachIndexed
+          if (bucket.start == expandedStart) {
+            // Subtle column highlight so the expanded bucket stays visible.
             drawRoundRect(
                 color = FolioBlue.copy(alpha = 0.08f),
                 topLeft = Offset(step * index, 0f),
@@ -1862,9 +1866,9 @@ private fun RebalanceMonthlyChart(
           val left = centerX - barWidth / 2
           val segments =
               listOf(
-                      (chartHeight * month.assetToAsset / maxCount) to swapColor,
-                      (chartHeight * month.assetToCash / maxCount) to FolioBlue,
-                      (chartHeight * month.cashToAsset / maxCount) to FolioGold,
+                      (chartHeight * counts.first / maxCount) to swapColor,
+                      (chartHeight * counts.second / maxCount) to FolioBlue,
+                      (chartHeight * counts.third / maxCount) to FolioGold,
                   )
                   .filter { (height, _) -> height > 0f }
           var bottom = chartHeight
@@ -1898,12 +1902,12 @@ private fun RebalanceMonthlyChart(
           horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-            text = ordered.firstOrNull()?.month?.toString() ?: "",
+            text = buckets.firstOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
         Text(
-            text = ordered.lastOrNull()?.month?.toString() ?: "",
+            text = buckets.lastOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
@@ -1928,12 +1932,10 @@ private fun RebalanceMonthlyChart(
           )
         }
       }
-      val expandedRecords = expandedMonth?.let { m ->
-        records.filter { YearMonth.from(it.date) == m }
-      }
-      if (expandedRecords != null) {
+      val expanded = buckets.firstOrNull { it.start == expandedStart }
+      if (expanded != null) {
         Spacer(modifier = Modifier.height(10.dp))
-        RebalanceFlowsCard(flows = expandedRecords, onViewRecord = onViewRecord)
+        RebalanceFlowsCard(flows = expanded.records, onViewRecord = onViewRecord)
       }
     }
   }
@@ -2129,6 +2131,88 @@ private fun DrawScope.drawRoundedBar(
   drawPath(path, color = color)
 }
 
+/**
+ * Time bucket for the stats bar charts. The bucket width is picked from the range length so a range
+ * spanning many years still fits a readable number of columns: up to two weeks buckets by day, up
+ * to two months by week, up to twelve months by month, up to thirty-six by quarter, up to
+ * seventy-two by half-year, and anything longer by year.
+ */
+internal enum class BucketGranularity {
+  DAY,
+  WEEK,
+  MONTH,
+  QUARTER,
+  HALF_YEAR,
+  YEAR,
+}
+
+internal fun bucketGranularity(range: DateRange): BucketGranularity =
+    when {
+      range.days <= 14 -> BucketGranularity.DAY
+      range.from.plusMonths(2) >= range.to -> BucketGranularity.WEEK
+      range.from.plusMonths(12) >= range.to -> BucketGranularity.MONTH
+      range.from.plusMonths(36) >= range.to -> BucketGranularity.QUARTER
+      range.from.plusMonths(72) >= range.to -> BucketGranularity.HALF_YEAR
+      else -> BucketGranularity.YEAR
+    }
+
+/** Section title for a bucketed chart: 月度调仓 when buckets are months, 调仓分布（按季） otherwise. */
+private fun bucketTitle(base: String, granularity: BucketGranularity): String {
+  if (granularity == BucketGranularity.MONTH) return "月度$base"
+  val suffix =
+      when (granularity) {
+        BucketGranularity.DAY -> "天"
+        BucketGranularity.WEEK -> "周"
+        BucketGranularity.MONTH -> "月"
+        BucketGranularity.QUARTER -> "季度"
+        BucketGranularity.HALF_YEAR -> "半年"
+        BucketGranularity.YEAR -> "年"
+      }
+  return "${base}分布（按${suffix}）"
+}
+
+/** Start date of the bucket [date] falls into. */
+internal fun bucketStart(date: LocalDate, granularity: BucketGranularity): LocalDate =
+    when (granularity) {
+      BucketGranularity.DAY -> date
+      BucketGranularity.WEEK -> date.with(DayOfWeek.MONDAY)
+      BucketGranularity.MONTH -> date.withDayOfMonth(1)
+      BucketGranularity.QUARTER -> LocalDate.of(date.year, (date.monthValue - 1) / 3 * 3 + 1, 1)
+      BucketGranularity.HALF_YEAR -> LocalDate.of(date.year, if (date.monthValue <= 6) 1 else 7, 1)
+      BucketGranularity.YEAR -> LocalDate.of(date.year, 1, 1)
+    }
+
+/** Axis-endpoint label for the bucket starting at [start]. */
+internal fun bucketLabel(start: LocalDate, granularity: BucketGranularity): String =
+    when (granularity) {
+      BucketGranularity.DAY,
+      BucketGranularity.WEEK -> "${start.monthValue}月${start.dayOfMonth}日"
+      BucketGranularity.MONTH -> YearMonth.of(start.year, start.monthValue).toString()
+      BucketGranularity.QUARTER -> "${start.year}Q${(start.monthValue - 1) / 3 + 1}"
+      BucketGranularity.HALF_YEAR -> "${start.year}H${if (start.monthValue <= 6) 1 else 2}"
+      BucketGranularity.YEAR -> "${start.year}年"
+    }
+
+/** One chart bar: a time bucket plus the records falling into it, oldest bucket first. */
+private data class RecordBucket<T>(
+    val start: LocalDate,
+    val label: String,
+    val records: List<T>,
+)
+
+/** Groups [records] into non-empty time buckets for [range]'s granularity, oldest first. */
+private fun <T> bucketRecords(
+    range: DateRange,
+    records: List<T>,
+    dateOf: (T) -> LocalDate,
+): List<RecordBucket<T>> {
+  val granularity = bucketGranularity(range)
+  return records
+      .groupBy { bucketStart(dateOf(it), granularity) }
+      .toSortedMap()
+      .map { (start, items) -> RecordBucket(start, bucketLabel(start, granularity), items) }
+}
+
 @Composable
 private fun RebalancePairsBlock(
     pairs: List<RebalancePair>,
@@ -2312,14 +2396,7 @@ private fun LazyListScope.realizedContent(
       }
     }
   }
-  item {
-    RealizedMonthlyChart(
-        months = stats.months,
-        range = range,
-        records = stats.records,
-        onViewRecord = onViewRecord,
-    )
-  }
+  item { RealizedMonthlyChart(range = range, records = stats.records, onViewRecord = onViewRecord) }
   item {
     RealizedInstrumentBlock(
         instruments = stats.instruments,
@@ -2330,40 +2407,45 @@ private fun LazyListScope.realizedContent(
 }
 
 /**
- * Monthly realized P&L bars around a zero axis: gains grow up in green, losses grow down in coral,
- * with the two regions sharing the height in proportion to the largest side. Tapping a month's bar
- * (or its column) expands a list of that month's realized trades below; each row opens the trade
- * detail.
+ * Realized P&L bars over adaptive time buckets (see [bucketGranularity]) around a zero axis: gains
+ * grow up in green, losses grow down in coral, with the two regions sharing the height in
+ * proportion to the largest side. Tapping a bar (or its column) expands a list of that bucket's
+ * realized trades below; each row opens the trade detail.
  */
 @Composable
 private fun RealizedMonthlyChart(
-    months: List<RealizedMonth>,
     range: DateRange,
     records: List<RealizedRecord>,
     onViewRecord: (RealizedRecord) -> Unit,
 ) {
-  // Calculated oldest-first; draw left to right in calendar order.
-  val ordered = months
+  val granularity = remember(range) { bucketGranularity(range) }
+  // Buckets are oldest-first, so the chart draws left to right in calendar order.
+  val buckets = remember(records, range) { bucketRecords(range, records) { it.date } }
+  val amounts =
+      remember(buckets) {
+        buckets.map { bucket -> bucket to bucket.records.sumOf { it.amountCny } }
+      }
   val maxPos =
-      ordered.map { it.amountCny }.maxOrNull()?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
-  val maxNeg = ordered.map { it.amountCny }.minOrNull()?.abs() ?: BigDecimal.ZERO
+      amounts.maxOfOrNull { (_, amount) -> amount }?.coerceAtLeast(BigDecimal.ZERO)
+          ?: BigDecimal.ZERO
+  val maxNeg = amounts.minOfOrNull { (_, amount) -> amount }?.abs() ?: BigDecimal.ZERO
   val combined = maxPos.add(maxNeg)
-  // Which month is expanded into a trade list; reset whenever the range changes.
-  var expandedMonth by remember(range) { mutableStateOf<YearMonth?>(null) }
+  // Which bucket is expanded into a trade list; reset whenever the range changes.
+  var expandedStart by remember(range) { mutableStateOf<LocalDate?>(null) }
   WhiteBlock {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-      SectionTitle("月度止盈")
+      SectionTitle(bucketTitle("止盈", granularity))
       Canvas(
           modifier =
-              Modifier.fillMaxWidth().height(150.dp).pointerInput(ordered) {
+              Modifier.fillMaxWidth().height(150.dp).pointerInput(buckets) {
                 detectTapGestures { tap ->
-                  // Hit-test by column: every month owns an equal-width
+                  // Hit-test by column: every bucket owns an equal-width
                   // slice, so the whole column height is tappable.
-                  val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+                  val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
                   val index = tap.x.toInt() / step.toInt().coerceAtLeast(1)
-                  val month = ordered.getOrNull(index)
-                  if (month != null && month.count > 0) {
-                    expandedMonth = if (expandedMonth == month.month) null else month.month
+                  val bucket = buckets.getOrNull(index)
+                  if (bucket != null) {
+                    expandedStart = if (expandedStart == bucket.start) null else bucket.start
                   }
                 }
               }
@@ -2377,7 +2459,7 @@ private fun RealizedMonthlyChart(
         val zeroY = size.height * zeroFraction
         val posHeight = zeroY
         val negHeight = size.height - zeroY
-        val step = if (ordered.isEmpty()) size.width else size.width / ordered.size
+        val step = if (buckets.isEmpty()) size.width else size.width / buckets.size
         val barWidth = (step * 0.55f).coerceAtLeast(2.dp.toPx())
         drawLine(
             color = FolioDivider,
@@ -2385,11 +2467,10 @@ private fun RealizedMonthlyChart(
             end = Offset(size.width, zeroY),
             strokeWidth = 1.dp.toPx(),
         )
-        ordered.forEachIndexed { index, month ->
-          val amount = month.amountCny
+        amounts.forEachIndexed { index, (bucket, amount) ->
           if (amount.signum() == 0) return@forEachIndexed
-          if (month.month == expandedMonth) {
-            // Subtle column highlight so the expanded month stays visible.
+          if (bucket.start == expandedStart) {
+            // Subtle column highlight so the expanded bucket stays visible.
             drawRoundRect(
                 color = FolioBlue.copy(alpha = 0.08f),
                 topLeft = Offset(step * index, 0f),
@@ -2428,12 +2509,12 @@ private fun RealizedMonthlyChart(
           horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-            text = ordered.firstOrNull()?.month?.toString() ?: "",
+            text = buckets.firstOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
         Text(
-            text = ordered.lastOrNull()?.month?.toString() ?: "",
+            text = buckets.lastOrNull()?.label ?: "",
             style = MaterialTheme.typography.bodySmall,
             color = FolioMuted,
         )
@@ -2453,12 +2534,10 @@ private fun RealizedMonthlyChart(
           )
         }
       }
-      val expandedRecords = expandedMonth?.let { m ->
-        records.filter { YearMonth.from(it.date) == m }
-      }
-      if (expandedRecords != null) {
+      val expanded = buckets.firstOrNull { it.start == expandedStart }
+      if (expanded != null) {
         Spacer(modifier = Modifier.height(10.dp))
-        RealizedRecordListCard(records = expandedRecords, onView = onViewRecord)
+        RealizedRecordListCard(records = expanded.records, onView = onViewRecord)
       }
     }
   }
@@ -2543,7 +2622,9 @@ private fun RealizedInstrumentBlock(
           HorizontalDivider(color = FolioDivider)
         }
         val expanded = instrument.instrumentId in expandedIds
-        Row(
+        // Two-line row so the instrument name keeps nearly the full width: line one is the name
+        // with the expand arrow, line two pairs the trade count with the amount and weighted pct.
+        Column(
             modifier =
                 Modifier.fillMaxWidth()
                     .clickable {
@@ -2554,45 +2635,49 @@ private fun RealizedInstrumentBlock(
                             expandedIds + instrument.instrumentId
                           }
                     }
-                    .padding(vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 11.dp)
         ) {
-          Text(
-              text = instrument.instrumentLabel,
-              style = MaterialTheme.typography.bodyLarge,
-              color = FolioInk,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-              text = "${instrument.count} 笔",
-              style = MaterialTheme.typography.bodySmall,
-              color = FolioMuted,
-          )
-          Spacer(modifier = Modifier.width(10.dp))
-          Column(horizontalAlignment = Alignment.End) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = signedCny(instrument.amountCny),
-                style = MaterialTheme.typography.titleSmall,
-                color = realizedColor(instrument.amountCny),
+                text = instrument.instrumentLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                color = FolioInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            instrument.weightedPct?.let {
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector =
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = FolioMuted,
+                modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(3.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${instrument.count} 笔",
+                style = MaterialTheme.typography.bodySmall,
+                color = FolioMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Column(horizontalAlignment = Alignment.End) {
               Text(
-                  text = formatPercentSigned(it),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = FolioMuted,
+                  text = signedCny(instrument.amountCny),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = realizedColor(instrument.amountCny),
               )
+              instrument.weightedPct?.let {
+                Text(
+                    text = formatPercentSigned(it),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FolioMuted,
+                )
+              }
             }
           }
-          Spacer(modifier = Modifier.width(6.dp))
-          Icon(
-              imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-              contentDescription = null,
-              tint = FolioMuted,
-              modifier = Modifier.size(20.dp),
-          )
         }
         if (expanded) {
           recordsByInstrument[instrument.instrumentId].orEmpty().forEach { record ->
