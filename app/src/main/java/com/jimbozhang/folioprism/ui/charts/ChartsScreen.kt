@@ -32,7 +32,6 @@ import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.CurrencyExchange
 import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -182,7 +181,6 @@ private enum class ChartType(
   DIVIDENDS("分红统计", Icons.Outlined.Wallet, needsHistory = false, usesRange = true),
   REALIZED("止盈统计", Icons.Outlined.Payments, needsHistory = false, usesRange = true),
   INSTITUTIONS("机构分布", Icons.Outlined.AccountBalance, needsHistory = false, usesRange = false),
-  CURRENCIES("币种分布", Icons.Outlined.CurrencyExchange, needsHistory = false, usesRange = false),
   FLOWS("投入取出", Icons.Outlined.Savings, needsHistory = false, usesRange = true),
 }
 
@@ -598,13 +596,13 @@ fun ChartsScreen(
               holdings = instrumentInstitutionHoldings,
               showHeader = true,
           )
+          distributionContent(
+              title = "币种分布",
+              rows = currencyRows,
+              total = snapshot.totalValueCny,
+              showHeader = true,
+          )
         }
-
-        ChartType.CURRENCIES ->
-            currencyDistributionContent(
-                rows = currencyRows,
-                total = snapshot.totalValueCny,
-            )
       }
     }
 
@@ -2778,35 +2776,6 @@ private fun LazyListScope.distributionContent(
 }
 
 /**
- * Currency distribution: a pie chart with legend rows below.
- */
-private fun LazyListScope.currencyDistributionContent(
-    rows: List<DistributionRowData>,
-    total: BigDecimal,
-) {
-  item {
-    if (rows.isEmpty()) {
-      EmptyBlock("暂无币种分布数据。")
-      return@item
-    }
-    WhiteBlock {
-      Box(
-          modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 14.dp),
-          contentAlignment = Alignment.Center,
-      ) {
-          PieChart(rows = rows, total = total)
-      }
-      rows.forEachIndexed { index, row ->
-        if (index > 0) {
-          HorizontalDivider(color = FolioDivider)
-        }
-        CurrencyLegendRow(row = row, total = total)
-      }
-    }
-  }
-}
-
-/**
  * Distribution pie chart: rows arrive sorted by value desc; slices are drawn clockwise from
  * 12 o'clock with a 2px surface gap between them. Direct percentage labels appear only on
  * slices wide enough to hold them.
@@ -2926,42 +2895,6 @@ private class PieSlice(
     val layout: TextLayoutResult,
     val labelCenter: Offset,
 )
-
-@Composable
-private fun CurrencyLegendRow(row: DistributionRowData, total: BigDecimal) {
-  val share =
-      if (total.signum() > 0) {
-        row.value.divide(total, 6, RoundingMode.HALF_UP)
-      } else {
-        BigDecimal.ZERO
-      }
-  Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-      verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(row.color))
-    Spacer(modifier = Modifier.width(8.dp))
-    Text(
-        text = row.name,
-        style = MaterialTheme.typography.bodyLarge,
-        color = FolioInk,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
-    )
-    Text(
-        text = formatCny(row.value),
-        style = MaterialTheme.typography.titleSmall,
-        color = FolioInk,
-    )
-    Spacer(modifier = Modifier.width(8.dp))
-    Text(
-        text = formatPercent(share),
-        style = MaterialTheme.typography.bodySmall,
-        color = FolioMuted,
-    )
-  }
-}
 
 @Composable
 private fun HistorySummary(
