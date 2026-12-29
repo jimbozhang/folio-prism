@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -79,9 +80,12 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.jimbozhang.folioprism.data.price.LivePriceProvider
 import com.jimbozhang.folioprism.domain.calc.DividendRecord
@@ -162,7 +166,9 @@ import java.math.RoundingMode
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private enum class ChartType(
     val label: String,
@@ -595,8 +601,7 @@ fun ChartsScreen(
         }
 
         ChartType.CURRENCIES ->
-            distributionContent(
-                title = "币种分布",
+            currencyDistributionContent(
                 rows = currencyRows,
                 total = snapshot.totalValueCny,
             )
@@ -2744,6 +2749,12 @@ private fun LazyListScope.distributionContent(
             SectionTitle(title)
           }
         }
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            PieChart(rows = rows, total = total)
+        }
         rows.forEachIndexed { index, row ->
           if (index > 0) {
             HorizontalDivider(color = FolioDivider)
@@ -2763,6 +2774,192 @@ private fun LazyListScope.distributionContent(
         }
       }
     }
+  }
+}
+
+/**
+ * Currency distribution: a pie chart with legend rows below.
+ */
+private fun LazyListScope.currencyDistributionContent(
+    rows: List<DistributionRowData>,
+    total: BigDecimal,
+) {
+  item {
+    if (rows.isEmpty()) {
+      EmptyBlock("暂无币种分布数据。")
+      return@item
+    }
+    WhiteBlock {
+      Box(
+          modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 14.dp),
+          contentAlignment = Alignment.Center,
+      ) {
+          PieChart(rows = rows, total = total)
+      }
+      rows.forEachIndexed { index, row ->
+        if (index > 0) {
+          HorizontalDivider(color = FolioDivider)
+        }
+        CurrencyLegendRow(row = row, total = total)
+      }
+    }
+  }
+}
+
+/**
+ * Distribution pie chart: rows arrive sorted by value desc; slices are drawn clockwise from
+ * 12 o'clock with a 2px surface gap between them. Direct percentage labels appear only on
+ * slices wide enough to hold them.
+ */
+@Composable
+private fun PieChart(rows: List<DistributionRowData>, total: BigDecimal) {
+  val measurer = rememberTextMeasurer()
+  val labelStyle = MaterialTheme.typography.labelMedium
+  val density = LocalDensity.current
+  // Precompute slice geometry and pre-measured labels in px. The canvas only draws the
+  // arcs and gap lines; labels are overlaid as regular composables because the Compose
+  // 1.7 drawscope has no drawText.
+  val slices =
+      remember(rows, total, labelStyle, density) {
+        val sizePx = with(density) { 220.dp.toPx() }
+        val center = sizePx / 2f
+        val totalF = total.toFloat()
+        var startAngle = -90f
+        rows.map { row ->
+          val sweep = if (totalF > 0f) row.value.toFloat() / totalF * 360f else 0f
+          val share =
+              if (total.signum() > 0) {
+                row.value.divide(total, 6, RoundingMode.HALF_UP)
+              } else {
+                BigDecimal.ZERO
+              }
+          val text = formatPercent(share)
+          val ink =
+              if (0.299f * row.color.red + 0.587f * row.color.green + 0.114f * row.color.blue >
+                  0.6f
+              ) {
+                FolioInk
+              } else {
+                Color.White
+              }
+          val style = labelStyle.copy(color = ink)
+          val layout = measurer.measure(text, style)
+          // Direct label position: mid-angle of the slice at 62% of the radius.
+          val midRad = Math.toRadians((startAngle + sweep / 2f).toDouble())
+          val labelR = center * 0.62f
+          val labelCenter =
+              Offset(
+                  center + labelR * cos(midRad).toFloat(),
+                  center + labelR * sin(midRad).toFloat(),
+              )
+          val slice =
+              PieSlice(
+                  color = row.color,
+                  startAngle = startAngle,
+                  sweep = sweep,
+                  text = text,
+                  style = style,
+                  layout = layout,
+                  labelCenter = labelCenter,
+              )
+          startAngle += sweep
+          slice
+        }
+      }
+  Box(modifier = Modifier.size(220.dp)) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val radius = this.size.minDimension / 2f
+      val center = Offset(this.size.width / 2f, this.size.height / 2f)
+      val gapPx = 2.dp.toPx()
+      slices.forEach { slice ->
+        if (slice.sweep > 0f) {
+          drawArc(
+              color = slice.color,
+              startAngle = slice.startAngle,
+              sweepAngle = slice.sweep,
+              useCenter = true,
+              topLeft = Offset(center.x - radius, center.y - radius),
+              size = Size(radius * 2f, radius * 2f),
+          )
+          // Surface-coloured radial line at the slice boundary keeps neighbours apart.
+          if (rows.size > 1) {
+            val rad = Math.toRadians(slice.startAngle.toDouble())
+            drawLine(
+                color = Color.White,
+                start = center,
+                end =
+                    Offset(
+                        center.x + radius * cos(rad).toFloat(),
+                        center.y + radius * sin(rad).toFloat(),
+                    ),
+                strokeWidth = gapPx,
+            )
+          }
+        }
+      }
+    }
+    // Direct labels only on slices wide enough to hold them.
+    slices.forEach { slice ->
+      if (slice.sweep >= 24f) {
+        Text(
+            text = slice.text,
+            style = slice.style,
+            modifier =
+                Modifier.offset {
+                  IntOffset(
+                      (slice.labelCenter.x - slice.layout.size.width / 2f).roundToInt(),
+                      (slice.labelCenter.y - slice.layout.size.height / 2f).roundToInt(),
+                  )
+                },
+        )
+      }
+    }
+  }
+}
+
+private class PieSlice(
+    val color: Color,
+    val startAngle: Float,
+    val sweep: Float,
+    val text: String,
+    val style: TextStyle,
+    val layout: TextLayoutResult,
+    val labelCenter: Offset,
+)
+
+@Composable
+private fun CurrencyLegendRow(row: DistributionRowData, total: BigDecimal) {
+  val share =
+      if (total.signum() > 0) {
+        row.value.divide(total, 6, RoundingMode.HALF_UP)
+      } else {
+        BigDecimal.ZERO
+      }
+  Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+      verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(row.color))
+    Spacer(modifier = Modifier.width(8.dp))
+    Text(
+        text = row.name,
+        style = MaterialTheme.typography.bodyLarge,
+        color = FolioInk,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+    )
+    Text(
+        text = formatCny(row.value),
+        style = MaterialTheme.typography.titleSmall,
+        color = FolioInk,
+    )
+    Spacer(modifier = Modifier.width(8.dp))
+    Text(
+        text = formatPercent(share),
+        style = MaterialTheme.typography.bodySmall,
+        color = FolioMuted,
+    )
   }
 }
 
