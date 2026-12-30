@@ -7,7 +7,6 @@ import com.jimbozhang.folioprism.domain.calc.parseEventTime
 import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -60,7 +59,6 @@ data class WebEventDraft(
     val immediateWithdrawal: Boolean = false,
     val externalLabel: String = "",
     val externalDirection: String = "out",
-    val externalClassification: String = "capital",
     val externalInstitutionId: String? = null,
     val externalInstrumentId: String? = null,
     val externalAmount: String = "",
@@ -248,8 +246,10 @@ object WebEventBuilder {
       draft: WebEventDraft,
       initial: Event?,
   ): List<Event> {
+    // Interest carries no source: it is a plain deposit into the
+    // destination asset.
     val source =
-        if (draft.incomeHasSource) {
+        if (draft.incomeKind == "dividend" && draft.incomeHasSource) {
           val sourceInstitutionId = draft.sourceInstitutionId ?: error("请选择来源机构")
           val sourceInstrument = requireInstrument(data, draft.sourceInstrumentId, "来源标的")
           PositionRef(sourceInstitutionId, sourceInstrument.id)
@@ -309,21 +309,12 @@ object WebEventBuilder {
     val amount = positive(draft.externalAmount, "金额")
     val direction =
         if (draft.externalDirection == "in") ExternalDirection.IN else ExternalDirection.OUT
-    val classification =
-        if (direction == ExternalDirection.IN) {
-          ExternalClassification.CAPITAL
-        } else if (draft.externalClassification == "consumption") {
-          ExternalClassification.CONSUMPTION
-        } else {
-          ExternalClassification.CAPITAL
-        }
     return listOf(
         ExternalEvent(
             id = if (initial is ExternalEvent) initial.id else Event.newId(data.events),
             date = draft.date,
             note = draft.note,
             direction = direction,
-            classification = classification,
             position = PositionRef(institutionId, instrument.id),
             amount = amount,
             currency = instrument.currency,

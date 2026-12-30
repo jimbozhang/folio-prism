@@ -261,17 +261,18 @@ class QuoteService(
       }
     }
     if (fundResult != null) {
-      val byCode = fundResult.getOrNull()
-      if (byCode != null) {
+      val batch = fundResult.getOrNull()
+      if (batch != null) {
+        batch.note?.let { logs += it }
         freshFunds.forEach { req ->
-          val item = byCode[req.instrument.code]
+          val item = batch.quotes[req.instrument.code]
           if (item == null) {
             failures +=
                 failure(
                     req,
                     QuoteFailureKind.PRICE,
                     "eastmoney fundmobapi",
-                    "批量接口未返回该基金价格",
+                    batch.failureMessages[req.instrument.code] ?: "批量接口未返回该基金价格",
                     now(),
                 )
             logs += "fund missing: ${req.instrument.code}"
@@ -477,6 +478,7 @@ class QuoteService(
         QuoteRoute.FundBatch ->
             runCatching { fetchFundBatch(listOf(instrument.code)) }
                 .getOrNull()
+                ?.quotes
                 ?.get(instrument.code)
                 ?.name
         QuoteRoute.TencentEtf -> runCatching { fetchEtf(instrument) }.getOrNull()?.name
@@ -565,12 +567,52 @@ class QuoteService(
     )
   }
 
-  private suspend fun fetchFundBatch(codes: List<String>): Map<String, FundQuote> {
-    val url =
-        "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo" +
-            "?pageIndex=1&pageSize=${codes.size}&plat=Android&appType=ttjj" +
-            "&product=EFund&Version=6.3.3&deviceid=0&Fcodes=${codes.joinToString(",")}"
-    val root = parseObject(getWithRetry(url))
+  private fun fundUrl(codes: List<String>): String =
+      "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo" +
+          "?pageIndex=1&pageSize=${codes.size}&plat=Android&appType=ttjj" +
+          "&product=EFund&Version=6.3.3&deviceid=0&Fcodes=${codes.joinToString(",")}"
+
+  private suspend fun fetchFundBatch(codes: List<String>): FundBatchResult {
+    val distinct = codes.distinct()
+    val batchResult = runCatching { parseFundResponse(getWithRetry(fundUrl(distinct))) }
+    if (batchResult.isSuccess) return FundBatchResult(batchResult.getOrThrow())
+    val message = batchResult.exceptionOrNull()?.message ?: "基金批量请求失败"
+    // A single-code batch is already the per-code shape; retrying would repeat the same request.
+    if (distinct.size == 1) {
+      return FundBatchResult(
+          quotes = emptyMap(),
+          note = "fund batch failed: $message",
+          failureMessages = mapOf(distinct.single() to message),
+      )
+    }
+    // The batch endpoint occasionally answers a single HTTP 500 for the whole code list (the
+    // same URL succeeds moments later), so retry every code on its own and keep whatever
+    // comes back instead of losing all fund prices at once.
+    val perCode =
+        coroutineScope {
+            distinct.map { code ->
+              async { code to runCatching { parseFundResponse(getWithRetry(fundUrl(listOf(code)))) } }
+            }
+                .awaitAll()
+          }
+    val quotes = linkedMapOf<String, FundQuote>()
+    val failureMessages = mutableMapOf<String, String>()
+    perCode.forEach { (code, result) ->
+      val quote = result.getOrNull()?.get(code)
+      if (quote != null) quotes[code] = quote else failureMessages[code] = "基金批量请求失败"
+    }
+    val recovered = distinct.size - failureMessages.size
+    val note =
+        if (failureMessages.isEmpty()) {
+          "fund batch failed: $message; per-code retry recovered $recovered"
+        } else {
+          "fund batch failed: $message; per-code retry recovered $recovered, failed: ${failureMessages.keys.joinToString(",")}"
+        }
+    return FundBatchResult(quotes, note, failureMessages)
+  }
+
+  private fun parseFundResponse(text: String): Map<String, FundQuote> {
+    val root = parseObject(text)
     val success = (root["Success"] as? JsonPrimitive)?.booleanOrNull == true
     if (!success) error("Success=false")
     val datas = root.array("Datas") ?: error("Datas missing")
@@ -773,4 +815,14 @@ class QuoteService(
   )
 
   private data class FundQuote(val price: BigDecimal, val name: String, val updateTime: String)
+
+  /**
+   * Fund batch outcome: parsed quotes, an optional log note when the per-code fallback ran, and
+   * per-code failure messages for codes that could not be fetched.
+   */
+  private data class FundBatchResult(
+      val quotes: Map<String, FundQuote>,
+      val note: String? = null,
+      val failureMessages: Map<String, String> = emptyMap(),
+  )
 }

@@ -118,7 +118,6 @@ import com.jimbozhang.folioprism.domain.model.Category
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -231,7 +230,7 @@ private data class FlowRecord(
     val currency: String,
     /** First line: the cash account, or the source of a withdrawn income. */
     val accountLine: String,
-    /** Second line: direction · classification, plus the external label when set. */
+    /** Second line: direction, plus the external label when set. */
     val contextLine: String,
     val note: String = "",
     /** The event this record was built from; opens the event detail dialog. */
@@ -4358,11 +4357,6 @@ private fun monthlyFlows(
                   contextLine =
                       buildString {
                         append(if (event.direction == ExternalDirection.IN) "入金" else "出金")
-                        append(" · ")
-                        append(
-                            if (event.classification == ExternalClassification.CONSUMPTION) "消费"
-                            else "本金"
-                        )
                         event.counterpartyLabel?.let { append(" · 外部账户 ").append(it) }
                       },
                   note = event.note,

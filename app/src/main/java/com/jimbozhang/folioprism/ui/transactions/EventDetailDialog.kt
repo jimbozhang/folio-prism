@@ -39,7 +39,6 @@ import com.jimbozhang.folioprism.domain.calc.RealizedPnl
 import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -259,7 +258,8 @@ private fun transferRows(
 private fun incomeRows(data: PortfolioData, event: IncomeEvent): List<DetailRow> {
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("类型", if (event.kind == IncomeKind.DIVIDEND) "现金分红" else "利息")
-  rows += DetailRow("来源", event.source?.let { positionLabel(data, it) } ?: "外部")
+  // Interest carries no source; legacy interest may still have one.
+  event.source?.let { rows += DetailRow("来源", positionLabel(data, it)) }
   rows +=
       DetailRow(
           "入账",
@@ -282,11 +282,6 @@ private fun incomeRows(data: PortfolioData, event: IncomeEvent): List<DetailRow>
 private fun externalRows(data: PortfolioData, event: ExternalEvent): List<DetailRow> {
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("方向", if (event.direction == ExternalDirection.IN) "入金" else "出金")
-  rows +=
-      DetailRow(
-          "分类",
-          if (event.classification == ExternalClassification.CONSUMPTION) "消费" else "本金",
-      )
   rows += DetailRow("账户", positionLabel(data, event.position))
   rows += DetailRow("金额", formatCashNative(event.amount, event.currency))
   event.counterpartyLabel?.let { rows += DetailRow("外部账户", it) }

@@ -113,16 +113,9 @@ enum class ExternalDirection {
 }
 
 @Serializable
-enum class ExternalClassification {
-  @SerialName("capital") CAPITAL,
-  @SerialName("consumption") CONSUMPTION,
-}
-
-@Serializable
 @SerialName("external")
 data class ExternalEvent(
     val direction: ExternalDirection,
-    val classification: ExternalClassification,
     val position: PositionRef,
     @Serializable(with = BigDecimalAsStringSerializer::class) val amount: BigDecimal,
     val currency: String,

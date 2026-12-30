@@ -565,10 +565,16 @@ private fun eventSubtitle(
           }
 
       is IncomeEvent -> {
-        val source = event.source?.let { shortPosition(data, it) } ?: "外部"
         val destination = event.destination?.let { shortPosition(data, it) }
-        if (event.immediateExternalWithdrawal) "$source · 已转出"
-        else if (destination != null) "$source → $destination" else source
+        if (event.immediateExternalWithdrawal) {
+          val source = event.source?.let { shortPosition(data, it) } ?: "外部"
+          "$source · 已转出"
+        } else if (event.kind == IncomeKind.DIVIDEND && event.source != null) {
+          // Interest carries no source: it is a plain deposit.
+          "${shortPosition(data, event.source!!)} → $destination"
+        } else {
+          destination ?: "外部"
+        }
       }
 
       is ExternalEvent -> shortPosition(data, event.position)

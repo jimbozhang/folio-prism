@@ -11,7 +11,6 @@ import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -210,7 +209,6 @@ class EventReplayTest {
                         opening(ref(INST_A, CASH_CNY), amount = "100"),
                         ExternalEvent(
                             direction = ExternalDirection.IN,
-                            classification = ExternalClassification.CAPITAL,
                             position = ref(INST_A, CASH_CNY),
                             amount = bd("20"),
                             currency = "CNY",
@@ -218,7 +216,6 @@ class EventReplayTest {
                         ),
                         ExternalEvent(
                             direction = ExternalDirection.OUT,
-                            classification = ExternalClassification.CONSUMPTION,
                             position = ref(INST_A, CASH_CNY),
                             amount = bd("30"),
                             currency = "CNY",

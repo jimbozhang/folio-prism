@@ -114,12 +114,15 @@ const LedgerView = (() => {
     }
     if (event.type === 'income') {
       const kind = event.kind === 'interest' ? '利息' : '分红';
-      const sourceLabel = event.source ? positionLabel(data, event.source) : '无来源';
-      // Withdrawn dividends are a single record with no destination.
+      // Withdrawn dividends are a single record with no destination. Interest
+      // has no source: it is a plain deposit into the destination asset.
       const withdrawn = !!event.immediateExternalWithdrawal && !event.destination;
+      const sub = withdrawn
+        ? (event.source ? positionLabel(data, event.source) : '无来源') + ' · 已转出'
+        : event.kind === 'interest' ? '' : '来源 ' + positionLabel(data, event.source);
       return {
         title: withdrawn ? kind : kind + ' · ' + positionLabel(data, event.destination),
-        sub: (withdrawn ? sourceLabel + ' · 已转出' : '来源 ' + sourceLabel) + note,
+        sub: sub + note,
         amount: Fmt.signedNative(event.amount, event.currency || 'CNY'),
         amountClass: 'pos',
       };
@@ -137,11 +140,9 @@ const LedgerView = (() => {
     }
     if (event.type === 'external') {
       const isIn = event.direction === 'in';
-      const classification = isIn ? '资本流入'
-        : (event.classification === 'consumption' ? '消费' : '资本');
       return {
         title: (isIn ? '资金转入' : '资金转出') + ' · ' + positionLabel(data, event.position),
-        sub: classification + note,
+        sub: (isIn ? '资本流入' : '出金') + note,
         amount: (isIn ? '+' : '-') + Fmt.native(event.amount, event.currency || 'CNY'),
         amountClass: isIn ? 'pos' : 'neg',
       };
@@ -629,7 +630,6 @@ const LedgerView = (() => {
       immediateWithdrawal: true,
       externalLabel: '',
       externalDirection: 'out',
-      externalClassification: 'capital',
       externalInstitutionId: null,
       externalInstrumentId: null,
       externalAmount: '',
@@ -685,7 +685,6 @@ const LedgerView = (() => {
       draft.expenseCategoryId = event.categoryId || draft.expenseCategoryId;
     } else if (event.type === 'external') {
       draft.externalDirection = event.direction || 'out';
-      draft.externalClassification = event.classification || 'capital';
       draft.externalInstitutionId = event.position ? event.position.institutionId : null;
       draft.externalInstrumentId = event.position ? event.position.instrumentId : null;
       draft.externalAmount = event.amount || '';
@@ -929,17 +928,23 @@ const LedgerView = (() => {
         selector([{ value: 'dividend', label: '分红' }, { value: 'interest', label: '利息' }],
           draft.incomeKind, function (value) {
             draft.incomeKind = value;
-            // The withdrawal option is dividend-only.
-            if (value !== 'dividend') draft.immediateWithdrawal = false;
+            if (value !== 'dividend') {
+              // Source and withdrawal are both dividend-only; interest is a
+              // plain deposit into the destination asset.
+              draft.immediateWithdrawal = false;
+              draft.incomeHasSource = false;
+            }
             rerender();
           })));
-      body.appendChild(field('',
-        checkbox('有来源持仓', draft.incomeHasSource, function (checked) {
-          draft.incomeHasSource = checked;
-          rerender();
-        }), true));
-      if (draft.incomeHasSource) {
-        positionBlock('来源', 'all', 'sourceInstitutionId', 'sourceInstrumentId');
+      if (draft.incomeKind === 'dividend') {
+        body.appendChild(field('',
+          checkbox('有来源持仓', draft.incomeHasSource, function (checked) {
+            draft.incomeHasSource = checked;
+            rerender();
+          }), true));
+        if (draft.incomeHasSource) {
+          positionBlock('来源', 'all', 'sourceInstitutionId', 'sourceInstrumentId');
+        }
       }
       if (!draft.immediateWithdrawal) {
         body.appendChild(el('div', 'section-label', '入账'));
@@ -981,11 +986,7 @@ const LedgerView = (() => {
             draft.externalDirection = value;
             rerender();
           })));
-      if (draft.externalDirection === 'out') {
-        body.appendChild(field('分类',
-          selector([{ value: 'capital', label: '资本' }, { value: 'consumption', label: '消费' }],
-            draft.externalClassification, function (value) { draft.externalClassification = value; })));
-      }
+      // Outgoing withdrawals carry no classification; it is just a withdrawal.
       positionBlock('现金账户', 'cash', 'externalInstitutionId', 'externalInstrumentId');
       body.appendChild(field('金额',
         textInput(draft.externalAmount, function (value) { draft.externalAmount = value; })));
