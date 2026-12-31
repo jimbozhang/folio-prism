@@ -35,10 +35,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.jimbozhang.folioprism.domain.calc.RealizedPnl
 import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -63,6 +63,7 @@ import java.math.BigDecimal
 internal fun EventDetailDialog(
     data: PortfolioData,
     event: Event,
+    realizedPnl: RealizedPnl? = null,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
 ) {
@@ -100,7 +101,7 @@ internal fun EventDetailDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           DetailHeader(data = data, event = event)
-          DetailBody(data = data, event = event)
+          DetailBody(data = data, event = event, realizedPnl = realizedPnl)
           if (event.note.isNotBlank()) {
             NoteBlock(note = event.note)
           }
@@ -147,17 +148,17 @@ private fun DetailHeader(data: PortfolioData, event: Event) {
 }
 
 @Composable
-private fun DetailBody(data: PortfolioData, event: Event) {
+private fun DetailBody(data: PortfolioData, event: Event, realizedPnl: RealizedPnl?) {
   val categoryNames = data.settings.categories.associate { it.id to it.name }
   val rows =
       when (event) {
-        is TransferEvent -> transferRows(data, event)
+        is TransferEvent -> transferRows(data, event, realizedPnl)
         is IncomeEvent -> incomeRows(data, event)
         is ExternalEvent -> externalRows(data, event)
         is ExpenseEvent -> expenseRows(data, event, categoryNames)
         is OpeningEvent -> openingRows(data, event)
         is AdjustmentEvent -> adjustmentRows(data, event)
-      }
+      } + DetailRow("ID", event.id, FolioMuted)
   Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(14.dp),
@@ -213,11 +214,23 @@ private fun NoteBlock(note: String) {
 
 private data class DetailRow(val label: String, val value: String, val valueColor: Color = FolioInk)
 
-private fun transferRows(data: PortfolioData, event: TransferEvent): List<DetailRow> {
+private fun transferRows(
+    data: PortfolioData,
+    event: TransferEvent,
+    realizedPnl: RealizedPnl?,
+): List<DetailRow> {
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("转出", positionLabel(data, event.from))
   rows += DetailRow("转出数量", quantityLabel(data, event.from, event.fromQuantity))
   event.fromPrice?.let { rows += DetailRow("转出单价", formatNative(it, currencyOf(data, event.from))) }
+  if (realizedPnl != null) {
+    rows +=
+        DetailRow(
+            "止盈",
+            realizedPnlText(realizedPnl, currencyOf(data, event.from)),
+            realizedColor(realizedPnl.amount),
+        )
+  }
   rows += DetailRow("转入", positionLabel(data, event.to))
   rows += DetailRow("转入数量", quantityLabel(data, event.to, event.toQuantity))
   event.toPrice?.let { rows += DetailRow("转入单价", formatNative(it, currencyOf(data, event.to))) }
@@ -245,7 +258,8 @@ private fun transferRows(data: PortfolioData, event: TransferEvent): List<Detail
 private fun incomeRows(data: PortfolioData, event: IncomeEvent): List<DetailRow> {
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("类型", if (event.kind == IncomeKind.DIVIDEND) "现金分红" else "利息")
-  rows += DetailRow("来源", event.source?.let { positionLabel(data, it) } ?: "外部")
+  // Interest carries no source; legacy interest may still have one.
+  event.source?.let { rows += DetailRow("来源", positionLabel(data, it)) }
   rows +=
       DetailRow(
           "入账",
@@ -268,11 +282,6 @@ private fun incomeRows(data: PortfolioData, event: IncomeEvent): List<DetailRow>
 private fun externalRows(data: PortfolioData, event: ExternalEvent): List<DetailRow> {
   val rows = mutableListOf<DetailRow>()
   rows += DetailRow("方向", if (event.direction == ExternalDirection.IN) "入金" else "出金")
-  rows +=
-      DetailRow(
-          "分类",
-          if (event.classification == ExternalClassification.CONSUMPTION) "消费" else "本金",
-      )
   rows += DetailRow("账户", positionLabel(data, event.position))
   rows += DetailRow("金额", formatCashNative(event.amount, event.currency))
   event.counterpartyLabel?.let { rows += DetailRow("外部账户", it) }

@@ -11,7 +11,6 @@ import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -60,7 +59,6 @@ class JsonTest {
           ),
           ExternalEvent(
               direction = ExternalDirection.IN,
-              classification = ExternalClassification.CAPITAL,
               position = ref(INST_A, CASH_CNY),
               amount = bd("500"),
               currency = "CNY",
@@ -148,6 +146,27 @@ class JsonTest {
     assertEquals(ref(INST_A, CASH_CNY), out.feePosition)
     assertDecimal("1", out.feeAmount)
     assertEquals("CNY", out.feeCurrency)
+  }
+
+  @Test
+  fun legacyExternalClassificationIsDroppedOnDecode() {
+    // Files written before the classification removal still carry the key on
+    // external events, and decoding is strict about unknown keys.
+    val data = sampleData()
+    val legacy =
+        PortfolioJson.encode(data)
+            .replace(
+                "\"type\": \"external\",",
+                "\"type\": \"external\",\n    \"classification\": \"consumption\",",
+            )
+    assertTrue(legacy.contains("\"classification\""))
+
+    val decoded = PortfolioJson.decode(legacy)
+    val event = decoded.events.filterIsInstance<ExternalEvent>().single()
+    assertEquals(ExternalDirection.IN, event.direction)
+
+    // The next save writes the file back without the legacy key.
+    assertFalse(PortfolioJson.encode(decoded).contains("\"classification\""))
   }
 
   @Test

@@ -786,26 +786,34 @@ internal fun IncomeSection(
         options = listOf("dividend" to "分红", "interest" to "利息"),
         onSelected = {
           form.incomeKind = it
-          // Immediate withdrawal only applies to dividends.
-          if (it != "dividend") form.immediateWithdrawal = false
+          if (it != "dividend") {
+            // Source and immediate withdrawal are both dividend-only;
+            // interest is a plain deposit into the destination asset.
+            form.immediateWithdrawal = false
+            form.incomeHasSource = false
+            form.sourceInstitutionId = null
+            form.sourceInstrumentId = null
+          }
         },
     )
   }
-  FormDivider()
-  ToggleRow(
-      icon = Icons.Outlined.AccountBalanceWallet,
-      iconTint = FolioGold,
-      text = "记录来源持仓",
-      checked = form.incomeHasSource,
-      onCheckedChange = {
-        form.incomeHasSource = it
-        if (!it) {
-          form.sourceInstitutionId = null
-          form.sourceInstrumentId = null
-        }
-      },
-  )
-  if (form.incomeHasSource) {
+  if (form.incomeKind == "dividend") {
+    FormDivider()
+    ToggleRow(
+        icon = Icons.Outlined.AccountBalanceWallet,
+        iconTint = FolioGold,
+        text = "记录来源持仓",
+        checked = form.incomeHasSource,
+        onCheckedChange = {
+          form.incomeHasSource = it
+          if (!it) {
+            form.sourceInstitutionId = null
+            form.sourceInstrumentId = null
+          }
+        },
+    )
+  }
+  if (form.incomeKind == "dividend" && form.incomeHasSource) {
     FormDivider()
     FormRow(
         icon = Icons.Outlined.AccountBalanceWallet,
@@ -877,16 +885,7 @@ internal fun ExternalSection(
         onSelected = { form.externalDirection = it },
     )
   }
-  if (!isIn) {
-    FormDivider()
-    FormRow(icon = Icons.Outlined.Category, iconTint = FolioGreen, label = "分类") {
-      InlineDropdown(
-          selectedId = form.externalClassification,
-          options = listOf("capital" to "本金取出", "consumption" to "消费/领出"),
-          onSelected = { form.externalClassification = it },
-      )
-    }
-  }
+  // Outgoing withdrawals carry no classification; they are just withdrawals.
   FormDivider()
   FormRow(
       icon = Icons.Outlined.AccountBalanceWallet,

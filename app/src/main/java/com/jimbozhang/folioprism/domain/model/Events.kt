@@ -3,6 +3,7 @@ package com.jimbozhang.folioprism.domain.model
 import com.jimbozhang.folioprism.domain.money.BigDecimalAsStringSerializer
 import java.math.BigDecimal
 import java.util.UUID
+import kotlin.random.Random
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -10,6 +11,24 @@ import kotlinx.serialization.Serializable
 sealed class Event {
   abstract val id: String
   abstract val date: String
+
+  companion object {
+    private const val ID_LENGTH = 4
+
+    /**
+     * A short event id for newly created events: four random uppercase letters ("KQXZ"), resampled
+     * until no existing event uses it.
+     */
+    fun newId(events: List<Event>, random: Random = Random): String {
+      val existing = events.mapTo(mutableSetOf()) { it.id }
+      while (true) {
+        val id = buildString {
+          repeat(ID_LENGTH) { append(('A'.code + random.nextInt(26)).toChar()) }
+        }
+        if (id !in existing) return id
+      }
+    }
+  }
 
   /**
    * Legacy: when the row was recorded, not when the event happened. The ledger only cares about
@@ -94,16 +113,9 @@ enum class ExternalDirection {
 }
 
 @Serializable
-enum class ExternalClassification {
-  @SerialName("capital") CAPITAL,
-  @SerialName("consumption") CONSUMPTION,
-}
-
-@Serializable
 @SerialName("external")
 data class ExternalEvent(
     val direction: ExternalDirection,
-    val classification: ExternalClassification,
     val position: PositionRef,
     @Serializable(with = BigDecimalAsStringSerializer::class) val amount: BigDecimal,
     val currency: String,

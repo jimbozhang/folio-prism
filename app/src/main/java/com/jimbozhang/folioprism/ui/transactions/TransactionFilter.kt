@@ -12,10 +12,12 @@ import com.jimbozhang.folioprism.domain.model.TransferEvent
 import com.jimbozhang.folioprism.domain.model.positionRefs
 
 // The filter splits income into its two kinds; the event editor keeps a
-// single income type and lets the user pick the kind there.
+// single income type and lets the user pick the kind there. "realized" is not an event type:
+// it targets transfers whose out leg booked a realized P&L.
 internal val eventTypeFilterOptions =
     listOf(
         "transfer" to "转账",
+        "realized" to "止盈",
         "interest" to "利息",
         "dividend" to "分红",
         "external" to "外部",
@@ -42,8 +44,12 @@ internal data class TransactionFilter(
   val isEmpty: Boolean
     get() = activeCount == 0
 
-  fun matches(event: Event): Boolean {
-    if (type != null && !typeMatches(event, type)) return false
+  /**
+   * [realizedEventIds] carries the ids of events with a booked realized P&L, needed only by the
+   * "realized" type filter.
+   */
+  fun matches(event: Event, realizedEventIds: Set<String> = emptySet()): Boolean {
+    if (type != null && !typeMatches(event, type, realizedEventIds)) return false
     if (institutionIds.isEmpty() && instrumentIds.isEmpty()) return true
     return event.filterRefs().any { ref ->
       (institutionIds.isEmpty() || ref.institutionId in institutionIds) &&
@@ -75,11 +81,12 @@ internal fun Event.typeKey(): String =
 
 /**
  * Type filter matching. Besides the event types, the filter offers "interest" and "dividend", which
- * target a single income kind.
+ * target a single income kind, and "realized", which targets transfers with a booked realized P&L.
  */
-private fun typeMatches(event: Event, type: String): Boolean =
+private fun typeMatches(event: Event, type: String, realizedEventIds: Set<String>): Boolean =
     when (type) {
       "interest" -> event is IncomeEvent && event.kind == IncomeKind.INTEREST
       "dividend" -> event is IncomeEvent && event.kind == IncomeKind.DIVIDEND
+      "realized" -> event is TransferEvent && event.id in realizedEventIds
       else -> event.typeKey() == type
     }

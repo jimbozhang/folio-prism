@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jimbozhang.folioprism.domain.calc.RealizedPnl
+import com.jimbozhang.folioprism.domain.calc.RealizedPnlCalculator
 import com.jimbozhang.folioprism.domain.calc.TransferDisplay
 import com.jimbozhang.folioprism.domain.calc.eventComparator
 import com.jimbozhang.folioprism.domain.calc.localDate
@@ -74,6 +76,7 @@ import com.jimbozhang.folioprism.domain.quote.QuoteSnapshot
 import com.jimbozhang.folioprism.ui.components.formatCashNative
 import com.jimbozhang.folioprism.ui.components.formatCashNumber
 import com.jimbozhang.folioprism.ui.components.formatNative
+import com.jimbozhang.folioprism.ui.components.formatPercentSigned
 import com.jimbozhang.folioprism.ui.components.formatQuantity
 import com.jimbozhang.folioprism.ui.theme.FolioBlue
 import com.jimbozhang.folioprism.ui.theme.FolioCoral
@@ -117,8 +120,12 @@ fun TransactionsScreen(
   }
   val categoryNames =
       remember(data.settings.categories) { data.settings.categories.associate { it.id to it.name } }
+  val realizedPnl = remember(data.events) { RealizedPnlCalculator.compute(data) }
   val sorted = remember(data.events) { data.events.sortedWith(eventComparator().reversed()) }
-  val filtered = remember(sorted, filter) { sorted.filter { filter.matches(it) } }
+  val filtered =
+      remember(sorted, filter, realizedPnl) {
+        sorted.filter { filter.matches(it, realizedPnl.keys) }
+      }
   val days =
       remember(filtered) {
         filtered.groupBy { it.localDate() }.map { (date, events) -> EventDay(date, events) }
@@ -204,6 +211,7 @@ fun TransactionsScreen(
             day = day,
             data = data,
             categoryNames = categoryNames,
+            realizedPnl = realizedPnl,
             onView = { event -> viewingEvent = event },
         )
       }
@@ -214,6 +222,7 @@ fun TransactionsScreen(
     EventDetailDialog(
         data = data,
         event = event,
+        realizedPnl = realizedPnl[event.id],
         onDismiss = { viewingEvent = null },
         onEdit = {
           viewingEvent = null
@@ -374,6 +383,7 @@ private fun DayGroup(
     day: EventDay,
     data: PortfolioData,
     categoryNames: Map<String, String>,
+    realizedPnl: Map<String, RealizedPnl>,
     onView: (Event) -> Unit,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
@@ -409,6 +419,7 @@ private fun DayGroup(
               event = event,
               data = data,
               categoryNames = categoryNames,
+              realizedPnl = realizedPnl[event.id],
               onClick = { onView(event) },
           )
         }
@@ -422,10 +433,11 @@ private fun EventRow(
     event: Event,
     data: PortfolioData,
     categoryNames: Map<String, String>,
+    realizedPnl: RealizedPnl?,
     onClick: () -> Unit,
 ) {
   val accent = eventAccent(event)
-  val secondary = eventSecondaryAmount(data, event)
+  val secondary = eventSecondaryLine(data, event, realizedPnl)
   Row(
       modifier =
           Modifier.fillMaxWidth()
@@ -553,10 +565,16 @@ private fun eventSubtitle(
           }
 
       is IncomeEvent -> {
-        val source = event.source?.let { shortPosition(data, it) } ?: "外部"
         val destination = event.destination?.let { shortPosition(data, it) }
-        if (event.immediateExternalWithdrawal) "$source · 已转出"
-        else if (destination != null) "$source → $destination" else source
+        if (event.immediateExternalWithdrawal) {
+          val source = event.source?.let { shortPosition(data, it) } ?: "外部"
+          "$source · 已转出"
+        } else if (event.kind == IncomeKind.DIVIDEND && event.source != null) {
+          // Interest carries no source: it is a plain deposit.
+          "${shortPosition(data, event.source!!)} → $destination"
+        } else {
+          destination ?: "外部"
+        }
       }
 
       is ExternalEvent -> shortPosition(data, event.position)
@@ -634,27 +652,39 @@ internal fun eventAmount(data: PortfolioData, event: Event): String =
       }
     }
 
-private fun eventSecondaryAmount(data: PortfolioData, event: Event): Pair<String, Color>? =
-    when (event) {
-      is TransferEvent -> {
-        val parts = buildList {
-          if (event.lossAmount.signum() != 0) {
-            add(unsignedNative(event.lossAmount.toMoneyAmount(), event.lossCurrency))
-          }
-          val feeAmount = event.feeAmount
-          val feeCurrency = event.feeCurrency
-          if (feeAmount != null && feeAmount.signum() != 0 && feeCurrency != null) {
-            add(unsignedNative(feeAmount.toMoneyAmount(), feeCurrency))
-          }
-        }
-        if (parts.isEmpty()) {
-          null
-        } else {
-          "手续费/损耗 ${parts.joinToString(" · ")}" to FolioMuted
-        }
-      }
+/**
+ * Secondary readout under the row amount: the realized P&L of a transfer whose out leg is an asset.
+ * Fees and losses live on the detail dialog only.
+ */
+private fun eventSecondaryLine(
+    data: PortfolioData,
+    event: Event,
+    realizedPnl: RealizedPnl?,
+): Pair<String, Color>? {
+  if (event !is TransferEvent || realizedPnl == null) return null
+  val currency = data.instrument(event.from.instrumentId)?.currency ?: "CNY"
+  return "止盈 ${realizedPnlText(realizedPnl, currency)}" to realizedColor(realizedPnl.amount)
+}
 
-      else -> null
+/**
+ * "+¥774.40 (+12.3%)" or "-¥12.50 (-1.6%)"; the percentage is dropped when the disposed cost is
+ * unknown.
+ */
+internal fun realizedPnlText(realized: RealizedPnl, currency: String): String = buildString {
+  when {
+    realized.amount.signum() > 0 -> append("+")
+    realized.amount.signum() < 0 -> append("-")
+  }
+  append(formatNative(realized.amount.abs().toMoneyAmount(), currency))
+  realized.pct?.let { append(" (").append(formatPercentSigned(it)).append(")") }
+}
+
+/** Gains read green and losses coral, matching the P&L rows on the charts tab. */
+internal fun realizedColor(amount: BigDecimal): Color =
+    when {
+      amount.signum() > 0 -> FolioGreen
+      amount.signum() < 0 -> FolioCoral
+      else -> FolioMuted
     }
 
 private fun dayLabel(date: LocalDate): String {

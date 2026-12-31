@@ -237,6 +237,7 @@ private fun ChartsRoute(
             )
           }
         },
+        onUpdateData = onUpdateData,
         contentPadding = PaddingValues(0.dp),
     )
   }

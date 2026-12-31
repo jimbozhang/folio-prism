@@ -171,6 +171,16 @@ class TransactionFilterTest {
   }
 
   @Test
+  fun realizedTargetsOnlyTransfersWithBookedPnl() {
+    val filter = TransactionFilter(type = "realized")
+
+    assertTrue(filter.matches(moved, setOf(moved.id)))
+    assertFalse(filter.matches(moved))
+    assertFalse(filter.matches(feePaying, setOf(moved.id)))
+    assertFalse(filter.matches(dividend, setOf(dividend.id, moved.id)))
+  }
+
+  @Test
   fun activeCountCountsSelectedIds() {
     val filter =
         TransactionFilter(

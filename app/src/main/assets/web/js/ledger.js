@@ -114,12 +114,15 @@ const LedgerView = (() => {
     }
     if (event.type === 'income') {
       const kind = event.kind === 'interest' ? '利息' : '分红';
-      const sourceLabel = event.source ? positionLabel(data, event.source) : '无来源';
-      // Withdrawn dividends are a single record with no destination.
+      // Withdrawn dividends are a single record with no destination. Interest
+      // has no source: it is a plain deposit into the destination asset.
       const withdrawn = !!event.immediateExternalWithdrawal && !event.destination;
+      const sub = withdrawn
+        ? (event.source ? positionLabel(data, event.source) : '无来源') + ' · 已转出'
+        : event.kind === 'interest' ? '' : '来源 ' + positionLabel(data, event.source);
       return {
         title: withdrawn ? kind : kind + ' · ' + positionLabel(data, event.destination),
-        sub: (withdrawn ? sourceLabel + ' · 已转出' : '来源 ' + sourceLabel) + note,
+        sub: sub + note,
         amount: Fmt.signedNative(event.amount, event.currency || 'CNY'),
         amountClass: 'pos',
       };
@@ -137,11 +140,9 @@ const LedgerView = (() => {
     }
     if (event.type === 'external') {
       const isIn = event.direction === 'in';
-      const classification = isIn ? '资本流入'
-        : (event.classification === 'consumption' ? '消费' : '资本');
       return {
         title: (isIn ? '资金转入' : '资金转出') + ' · ' + positionLabel(data, event.position),
-        sub: classification + note,
+        sub: (isIn ? '资本流入' : '出金') + note,
         amount: (isIn ? '+' : '-') + Fmt.native(event.amount, event.currency || 'CNY'),
         amountClass: isIn ? 'pos' : 'neg',
       };
@@ -184,16 +185,20 @@ const LedgerView = (() => {
   }
 
   function matches(event, filter, data) {
-    if (filter.type !== 'all' && !typeMatches(event, filter.type)) return false;
+    // Type/institution/instrument are multi-selects; an empty list means all.
+    const types = filter.types || [];
+    if (types.length && !types.some(function (type) {
+      return typeMatches(event, type);
+    })) return false;
     // Same rule as the app: institution and instrument must be satisfied by
     // the SAME position reference, so a transfer touching two positions is
     // not matched by a combination no single leg fulfils.
-    const institutionId = filter.institutionId === 'all' ? null : filter.institutionId;
-    const instrumentId = filter.instrumentId === 'all' ? null : filter.instrumentId;
-    if (institutionId !== null || instrumentId !== null) {
+    const institutionIds = filter.institutionIds || [];
+    const instrumentIds = filter.instrumentIds || [];
+    if (institutionIds.length || instrumentIds.length) {
       const hit = refsOf(event).some(function (ref) {
-        return (institutionId === null || ref.institutionId === institutionId) &&
-          (instrumentId === null || ref.instrumentId === instrumentId);
+        return (!institutionIds.length || institutionIds.indexOf(ref.institutionId) >= 0) &&
+          (!instrumentIds.length || instrumentIds.indexOf(ref.instrumentId) >= 0);
       });
       if (!hit) return false;
     }
@@ -219,60 +224,90 @@ const LedgerView = (() => {
     const toolbarCard = el('div', 'card');
     const toolbar = el('div', 'ledger-toolbar');
 
-    const typeOptions = [{ value: 'all', label: '全部类型' }].concat(
-      FILTER_TYPES.map(function (type) { return { value: type.key, label: type.label }; }));
-    const typeSelect = selectEl(typeOptions, state.ledger.type, function (value) {
-      state.ledger.type = value;
+    function commit() {
       renderList(listCard, state);
-    });
+      // The track dropdown's quick option depends on the filters, so swap in
+      // a fresh select whenever a filter changes.
+      const next = buildTrackSelect();
+      trackSelect.replaceWith(next);
+      trackSelect = next;
+    }
 
-    const institutionOptions = [{ value: 'all', label: '全部机构' }].concat(
+    const typeSelect = multiSelectEl('全部类型',
+      FILTER_TYPES.map(function (type) { return { value: type.key, label: type.label }; }),
+      function () { return state.ledger.types; },
+      function (value) { state.ledger.types = value; },
+      commit);
+
+    const institutionSelect = multiSelectEl('全部机构',
       (state.portfolio.institutions || []).map(function (item) {
         return { value: item.id, label: item.name };
-      }));
-    const institutionSelect = selectEl(institutionOptions, state.ledger.institutionId,
-      function (value) {
-        state.ledger.institutionId = value;
-        renderList(listCard, state);
-      });
+      }),
+      function () { return state.ledger.institutionIds; },
+      function (value) { state.ledger.institutionIds = value; },
+      commit);
 
-    const instrumentOptions = [{ value: 'all', label: '全部标的' }].concat(
+    const instrumentSelect = multiSelectEl('全部标的',
       (state.portfolio.instruments || []).map(function (item) {
         return { value: item.id, label: item.code + ' ' + item.name };
-      }));
-    const instrumentSelect = selectEl(instrumentOptions, state.ledger.instrumentId,
-      function (value) {
-        state.ledger.instrumentId = value;
-        renderList(listCard, state);
-      });
+      }),
+      function () { return state.ledger.instrumentIds; },
+      function (value) { state.ledger.instrumentIds = value; },
+      commit);
 
-    // Tracked cash position: one specific account + instrument pair; any
-    // account is selectable, the instrument name must end with 现金.
+    // Tracked position: one specific account + instrument pair. Any
+    // instrument referenced by an event is selectable; balances are shown in
+    // the instrument's own unit, not converted to money.
     const trackIndex = {};
     (state.portfolio.events || []).forEach(function (event) {
       refsOf(event).forEach(function (ref) {
         const instrument = instrumentOf(state.portfolio, ref.instrumentId);
-        if (!instrument || instrument.kind !== 'cash' || !/现金$/.test(instrument.name)) return;
+        if (!instrument) return;
         const key = ref.institutionId + '|' + ref.instrumentId;
         if (trackIndex[key]) return;
         trackIndex[key] = institutionName(state.portfolio, ref.institutionId) +
           ' · ' + instrument.name;
       });
     });
-    const trackOptions = [{ value: '', label: '不跟踪' }].concat(
+    // Rebuilt whenever a filter changes: the quick-track option depends on
+    // the current institution/instrument selection.
+    function buildTrackSelect() {
+      const trackOptions = [{ value: '', label: '不跟踪' }];
+      // Quick-track: when the filters lock exactly one institution ×
+      // instrument pair, offer it at the top of the dropdown as a shortcut,
+      // so a long option list does not have to be scrolled to find it.
+      let quickKey = null;
+      if (state.ledger.institutionIds.length === 1 &&
+          state.ledger.instrumentIds.length === 1) {
+        const ref = {
+          institutionId: state.ledger.institutionIds[0],
+          instrumentId: state.ledger.instrumentIds[0],
+        };
+        quickKey = ref.institutionId + '|' + ref.instrumentId;
+        if (instrumentOf(state.portfolio, ref.instrumentId)) {
+          trackOptions.push({
+            value: quickKey,
+            label: '跟踪当前筛选 · ' + positionLabel(state.portfolio, ref),
+          });
+        }
+      }
       Object.keys(trackIndex)
         .sort(function (a, b) { return trackIndex[a].localeCompare(trackIndex[b], 'zh-CN'); })
-        .map(function (key) { return { value: key, label: trackIndex[key] }; }));
-    const knownTrack = trackOptions.some(function (option) {
-      return option.value === state.ledger.trackedPosition;
-    });
-    if (!knownTrack) state.ledger.trackedPosition = '';
-    const trackLabel = el('span', 'muted', '跟踪资产');
-    const trackSelect = selectEl(trackOptions, state.ledger.trackedPosition,
-      function (value) {
+        .forEach(function (key) {
+          if (key === quickKey) return;
+          trackOptions.push({ value: key, label: trackIndex[key] });
+        });
+      const knownTrack = trackOptions.some(function (option) {
+        return option.value === state.ledger.trackedPosition;
+      });
+      if (!knownTrack) state.ledger.trackedPosition = '';
+      return selectEl(trackOptions, state.ledger.trackedPosition, function (value) {
         state.ledger.trackedPosition = value;
         renderList(listCard, state);
       });
+    }
+    const trackLabel = el('span', 'muted', '跟踪资产');
+    let trackSelect = buildTrackSelect();
 
     const keyword = el('input', 'input wide');
     keyword.type = 'search';
@@ -344,29 +379,36 @@ const LedgerView = (() => {
 
   function rowEl(event, data, state, balances, trackedPosition) {
     const description = describe(event, data);
-    const row = el('div', 'ledger-row');
+    const row = el('div', 'ledger-row' + (trackedPosition ? ' tracking' : ''));
     row.appendChild(el('span', 'chip ' + event.type, TYPE_LABEL[event.type] || event.type));
     const main = el('div', 'ledger-main');
     main.appendChild(el('div', 'ledger-title', description.title));
     if (description.sub) main.appendChild(el('div', 'ledger-sub', description.sub));
-    const balance = trackedPosition ? balances[event.id] : null;
-    if (balance) {
-      const instrument = instrumentOf(data, trackedPosition.split('|')[1]);
-      const currency = instrument ? instrument.currency : 'CNY';
-      main.appendChild(el('div', 'ledger-tracked',
-        '跟踪余额 ' + Fmt.native(balance.before, currency) + ' → ' +
-          Fmt.native(balance.after, currency)));
-    }
     row.appendChild(main);
     row.appendChild(el('div', 'ledger-amount ' + (description.amountClass || ''), description.amount));
+    if (trackedPosition) {
+      // Rightmost column: running balance before → after this event. Rows
+      // that do not touch the tracked position keep an empty cell so the
+      // columns stay aligned.
+      const cell = el('div', 'ledger-tracked');
+      const balance = balances[event.id];
+      if (balance) {
+        const instrument = instrumentOf(data, trackedPosition.split('|')[1]);
+        const unit = instrument ? instrument.unit : '';
+        const suffix = unit ? ' ' + unit : '';
+        cell.appendChild(el('span', 'tracked-before', Fmt.quantity(balance.before) + suffix + ' → '));
+        cell.appendChild(el('span', 'tracked-after', Fmt.quantity(balance.after) + suffix));
+      }
+      row.appendChild(cell);
+    }
     row.addEventListener('click', function () { openEditor(event, state); });
     return row;
   }
 
   /**
-   * Running balance of the tracked cash position (one account + instrument):
-   * event id -> { before, after } (exact decimal strings). Events that do not
-   * change it are omitted.
+   * Running balance of the tracked position (one account + instrument), in
+   * the instrument's own unit: event id -> { before, after } (exact decimal
+   * strings). Events that do not change it are omitted.
    */
   function trackedBalances(events, trackedPosition) {
     const result = {};
@@ -448,6 +490,97 @@ const LedgerView = (() => {
     return select;
   }
 
+  /* Multi-select filter dropdown: a summary button plus a checkbox popover.
+   * An empty selection means "all". The popover stays open while options are
+   * toggled and closes on outside click or Escape. */
+  function multiSelectEl(allLabel, options, getValues, setValues, onCommit) {
+    const wrap = el('div', 'menu-wrap');
+    const button = el('button', 'select multi-btn');
+    button.type = 'button';
+    const menu = el('div', 'menu multi-menu hidden');
+
+    function summary() {
+      const values = getValues();
+      if (!values.length) return allLabel;
+      if (values.length === 1) {
+        const option = options.find(function (item) { return item.value === values[0]; });
+        return option ? option.label : values[0];
+      }
+      return '已选 ' + values.length + ' 项';
+    }
+
+    function refresh() {
+      button.textContent = summary() + ' ▾';
+      const values = getValues();
+      allInput.checked = !values.length;
+      inputs.forEach(function (input) {
+        input.checked = values.indexOf(input.value) >= 0;
+      });
+    }
+
+    const allInput = el('input');
+    allInput.type = 'checkbox';
+    const allItem = el('label', 'multi-item');
+    allItem.appendChild(allInput);
+    allItem.appendChild(el('span', null, '全部'));
+    allInput.addEventListener('change', function () {
+      if (allInput.checked) setValues([]);
+      refresh();
+      onCommit();
+    });
+    menu.appendChild(allItem);
+    menu.appendChild(el('div', 'multi-sep'));
+
+    const inputs = [];
+    options.forEach(function (option) {
+      const input = el('input');
+      input.type = 'checkbox';
+      input.value = option.value;
+      const item = el('label', 'multi-item');
+      item.appendChild(input);
+      item.appendChild(el('span', null, option.label));
+      input.addEventListener('change', function () {
+        const values = getValues().slice();
+        const index = values.indexOf(option.value);
+        if (input.checked && index < 0) values.push(option.value);
+        if (!input.checked && index >= 0) values.splice(index, 1);
+        setValues(values);
+        refresh();
+        onCommit();
+      });
+      menu.appendChild(item);
+      inputs.push(input);
+    });
+
+    button.addEventListener('click', function (e) {
+      e.stopPropagation();
+      menu.classList.toggle('hidden');
+    });
+    function onDocClick(e) {
+      if (menu.contains(e.target) || button.contains(e.target)) return;
+      menu.classList.add('hidden');
+      if (!document.body.contains(menu)) detach();
+    }
+    function onDocKey(e) {
+      if (e.key !== 'Escape') return;
+      menu.classList.add('hidden');
+      if (!document.body.contains(menu)) detach();
+    }
+    // The listeners live on document so the popover survives re-renders of
+    // its ancestors; they remove themselves once the menu leaves the DOM.
+    function detach() {
+      document.removeEventListener('click', onDocClick, true);
+      document.removeEventListener('keydown', onDocKey, true);
+    }
+    document.addEventListener('click', onDocClick, true);
+    document.addEventListener('keydown', onDocKey, true);
+
+    wrap.appendChild(button);
+    wrap.appendChild(menu);
+    refresh();
+    return wrap;
+  }
+
   function institutionOptions(data) {
     return [{ value: '', label: '请选择机构' }].concat(
       (data.institutions || []).map(function (item) {
@@ -497,7 +630,6 @@ const LedgerView = (() => {
       immediateWithdrawal: true,
       externalLabel: '',
       externalDirection: 'out',
-      externalClassification: 'capital',
       externalInstitutionId: null,
       externalInstrumentId: null,
       externalAmount: '',
@@ -553,7 +685,6 @@ const LedgerView = (() => {
       draft.expenseCategoryId = event.categoryId || draft.expenseCategoryId;
     } else if (event.type === 'external') {
       draft.externalDirection = event.direction || 'out';
-      draft.externalClassification = event.classification || 'capital';
       draft.externalInstitutionId = event.position ? event.position.institutionId : null;
       draft.externalInstrumentId = event.position ? event.position.instrumentId : null;
       draft.externalAmount = event.amount || '';
@@ -797,17 +928,23 @@ const LedgerView = (() => {
         selector([{ value: 'dividend', label: '分红' }, { value: 'interest', label: '利息' }],
           draft.incomeKind, function (value) {
             draft.incomeKind = value;
-            // The withdrawal option is dividend-only.
-            if (value !== 'dividend') draft.immediateWithdrawal = false;
+            if (value !== 'dividend') {
+              // Source and withdrawal are both dividend-only; interest is a
+              // plain deposit into the destination asset.
+              draft.immediateWithdrawal = false;
+              draft.incomeHasSource = false;
+            }
             rerender();
           })));
-      body.appendChild(field('',
-        checkbox('有来源持仓', draft.incomeHasSource, function (checked) {
-          draft.incomeHasSource = checked;
-          rerender();
-        }), true));
-      if (draft.incomeHasSource) {
-        positionBlock('来源', 'all', 'sourceInstitutionId', 'sourceInstrumentId');
+      if (draft.incomeKind === 'dividend') {
+        body.appendChild(field('',
+          checkbox('有来源持仓', draft.incomeHasSource, function (checked) {
+            draft.incomeHasSource = checked;
+            rerender();
+          }), true));
+        if (draft.incomeHasSource) {
+          positionBlock('来源', 'all', 'sourceInstitutionId', 'sourceInstrumentId');
+        }
       }
       if (!draft.immediateWithdrawal) {
         body.appendChild(el('div', 'section-label', '入账'));
@@ -849,11 +986,7 @@ const LedgerView = (() => {
             draft.externalDirection = value;
             rerender();
           })));
-      if (draft.externalDirection === 'out') {
-        body.appendChild(field('分类',
-          selector([{ value: 'capital', label: '资本' }, { value: 'consumption', label: '消费' }],
-            draft.externalClassification, function (value) { draft.externalClassification = value; })));
-      }
+      // Outgoing withdrawals carry no classification; it is just a withdrawal.
       positionBlock('现金账户', 'cash', 'externalInstitutionId', 'externalInstrumentId');
       body.appendChild(field('金额',
         textInput(draft.externalAmount, function (value) { draft.externalAmount = value; })));

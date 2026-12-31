@@ -6,10 +6,12 @@ const State = {
   // The overview page hosts two modes: reading the current state and
   // simulating changes against it.
   overviewMode: 'view',
+  // Ledger filters: type/institution/instrument are multi-selects where an
+  // empty array means "all"; the tracked position is a single pair.
   ledger: {
-    type: 'all',
-    institutionId: 'all',
-    instrumentId: 'all',
+    types: [],
+    institutionIds: [],
+    instrumentIds: [],
     keyword: '',
     trackedPosition: '',
   },

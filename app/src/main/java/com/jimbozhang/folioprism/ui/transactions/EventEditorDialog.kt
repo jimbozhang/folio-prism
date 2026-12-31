@@ -68,7 +68,6 @@ import com.jimbozhang.folioprism.domain.model.AdjustmentEvent
 import com.jimbozhang.folioprism.domain.model.CategoryIds
 import com.jimbozhang.folioprism.domain.model.Event
 import com.jimbozhang.folioprism.domain.model.ExpenseEvent
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.ExternalEvent
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
@@ -99,7 +98,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 import kotlinx.coroutines.launch
 
 private const val TRANSFER_LOSS_NOTE = "转账损耗"
@@ -175,7 +173,6 @@ internal class EventForm(initial: Event?, data: PortfolioData) {
   var externalLabel by mutableStateOf("")
 
   var externalDirection by mutableStateOf("out")
-  var externalClassification by mutableStateOf("capital")
   var externalInstitutionId by mutableStateOf<String?>(null)
   var externalInstrumentId by mutableStateOf<String?>(null)
   var externalAmount by mutableStateOf("")
@@ -230,9 +227,6 @@ internal class EventForm(initial: Event?, data: PortfolioData) {
 
       is ExternalEvent -> {
         externalDirection = if (initial.direction == ExternalDirection.IN) "in" else "out"
-        externalClassification =
-            if (initial.classification == ExternalClassification.CONSUMPTION) "consumption"
-            else "capital"
         externalInstitutionId = initial.position.institutionId
         externalInstrumentId = initial.position.instrumentId
         externalAmount = initial.amount.toPlainString()
@@ -718,15 +712,8 @@ private fun pickerConfig(
             instruments = data.instruments,
             institutionId = form.sourceInstitutionId,
             instrumentId = form.sourceInstrumentId,
-            // Interest income comes from held positions: offer the same
-            // held-only filter as the transfer source picker.
-            heldFilter = form.incomeKind == "interest",
             eligibleInstrumentIds =
-                if (initial == null && form.incomeKind == "dividend") {
-                  dividendSourceInstrumentIds(data)
-                } else {
-                  null
-                },
+                if (initial == null) dividendSourceInstrumentIds(data) else null,
         ) { institutionId, instrumentId ->
           form.sourceInstitutionId = institutionId
           form.sourceInstrumentId = instrumentId
@@ -913,7 +900,7 @@ internal fun buildEvents(
           }
       val transfer =
           TransferEvent(
-              id = if (initial is TransferEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is TransferEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               from = PositionRef(fromInstitutionId, fromInstrument.id),
@@ -932,8 +919,10 @@ internal fun buildEvents(
     }
 
     "income" -> {
+      // Interest carries no source: it is a plain deposit into the
+      // destination asset.
       val source =
-          if (form.incomeHasSource) {
+          if (form.incomeKind == "dividend" && form.incomeHasSource) {
             val sourceInstitutionId = form.sourceInstitutionId ?: error("请选择来源机构")
             val sourceInstrument = requireInstrument(data, form.sourceInstrumentId, "来源标的")
             PositionRef(sourceInstitutionId, sourceInstrument.id)
@@ -944,7 +933,7 @@ internal fun buildEvents(
         error("分红必须选择来源持仓")
       }
       val amount = positive(form.incomeAmount, "金额")
-      val incomeId = if (initial is IncomeEvent) initial.id else UUID.randomUUID().toString()
+      val incomeId = if (initial is IncomeEvent) initial.id else Event.newId(data.events)
       val currency: String
       val destination: PositionRef?
       if (form.immediateWithdrawal) {
@@ -986,21 +975,12 @@ internal fun buildEvents(
       val amount = positive(form.externalAmount, "金额")
       val direction =
           if (form.externalDirection == "in") ExternalDirection.IN else ExternalDirection.OUT
-      val classification =
-          if (direction == ExternalDirection.IN) {
-            ExternalClassification.CAPITAL
-          } else if (form.externalClassification == "consumption") {
-            ExternalClassification.CONSUMPTION
-          } else {
-            ExternalClassification.CAPITAL
-          }
       listOf(
           ExternalEvent(
-              id = if (initial is ExternalEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is ExternalEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               direction = direction,
-              classification = classification,
               position = PositionRef(institutionId, instrument.id),
               amount = amount,
               currency = instrument.currency,
@@ -1028,7 +1008,7 @@ internal fun buildEvents(
           }
       listOf(
           ExpenseEvent(
-              id = if (initial is ExpenseEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is ExpenseEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = position,
@@ -1057,7 +1037,7 @@ internal fun buildEvents(
       val amount = if (cash) value else null
       listOf(
           OpeningEvent(
-              id = if (initial is OpeningEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is OpeningEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = PositionRef(institutionId, instrument.id),
@@ -1078,7 +1058,7 @@ internal fun buildEvents(
       val deltaAmount = if (cash) value else null
       listOf(
           AdjustmentEvent(
-              id = if (initial is AdjustmentEvent) initial.id else UUID.randomUUID().toString(),
+              id = if (initial is AdjustmentEvent) initial.id else Event.newId(data.events),
               date = form.date,
               note = form.note,
               position = PositionRef(institutionId, instrument.id),

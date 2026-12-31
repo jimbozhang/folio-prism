@@ -58,4 +58,46 @@ class PortfolioRepositoryTest {
     dir.deleteRecursively()
     Unit
   }
+
+  /**
+   * A file maintained outside the app can hold events out of order. Loading must normalize it: the
+   * in-memory ledger and the file on disk both come back in chronological order.
+   */
+  @Test
+  fun loadNormalizesEventsEditedOutsideTheApp() = runBlocking {
+    val dir = Files.createTempDirectory("portfolio-repo").toFile()
+    val dataFile = File(dir, "folio-prism.json")
+    val repo = PortfolioRepository(dataFile, File(dir, "backups"))
+
+    val early =
+        opening(
+            position = ref(INST_A, CASH_CNY),
+            amount = "1",
+            date = "2026-01-01T00:00:00+08:00",
+        )
+    val mid =
+        opening(
+            position = ref(INST_A, GROWTH),
+            quantity = "5",
+            date = "2026-02-01T00:00:00+08:00",
+        )
+    val late =
+        opening(
+            position = ref(INST_A, CASH_CNY),
+            amount = "3",
+            date = "2026-03-01T00:00:00+08:00",
+        )
+
+    // Write the file directly, bypassing save()'s sorting.
+    PortfolioJson.saveAtomic(dataFile, portfolio(events = listOf(late, early, mid)))
+    val expectedIds = listOf(early, mid, late).map { it.id }
+
+    val loaded = repo.load()
+
+    assertEquals(expectedIds, loaded.events.map { it.id })
+    assertEquals(expectedIds, PortfolioJson.load(dataFile).events.map { it.id })
+
+    dir.deleteRecursively()
+    Unit
+  }
 }

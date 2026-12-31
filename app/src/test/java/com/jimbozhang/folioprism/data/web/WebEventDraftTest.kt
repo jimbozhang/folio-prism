@@ -9,7 +9,6 @@ import com.jimbozhang.folioprism.domain.INST_B
 import com.jimbozhang.folioprism.domain.assertDecimal
 import com.jimbozhang.folioprism.domain.cashInstrument
 import com.jimbozhang.folioprism.domain.model.CategoryIds
-import com.jimbozhang.folioprism.domain.model.ExternalClassification
 import com.jimbozhang.folioprism.domain.model.ExternalDirection
 import com.jimbozhang.folioprism.domain.model.IncomeEvent
 import com.jimbozhang.folioprism.domain.model.IncomeKind
@@ -261,6 +260,25 @@ class WebEventDraftTest {
   }
 
   @Test
+  fun interestIgnoresSource() {
+    val draft =
+        WebEventDraft(
+            type = "income",
+            date = DATE1,
+            incomeKind = "interest",
+            incomeHasSource = true,
+            sourceInstitutionId = INST_B,
+            sourceInstrumentId = FUND,
+            incomeInstitutionId = INST_A,
+            incomeInstrumentId = CASH_CNY,
+            incomeAmount = "5",
+        )
+    val income = build(draft).getOrThrow().single() as IncomeEvent
+    assertEquals(IncomeKind.INTEREST, income.kind)
+    assertNull(income.source)
+  }
+
+  @Test
   fun immediateWithdrawalBuildsSingleRecordWithoutDestination() {
     val draft =
         WebEventDraft(
@@ -299,7 +317,7 @@ class WebEventDraftTest {
   }
 
   @Test
-  fun externalUsesCashOnlyAndInForcesCapital() {
+  fun externalUsesCashOnly() {
     val bad =
         WebEventDraft(
             type = "external",
@@ -316,7 +334,6 @@ class WebEventDraftTest {
             type = "external",
             date = DATE1,
             externalDirection = "in",
-            externalClassification = "consumption",
             externalInstitutionId = INST_A,
             externalInstrumentId = CASH_CNY,
             externalAmount = "5",
@@ -324,7 +341,6 @@ class WebEventDraftTest {
     val event =
         build(draft).getOrThrow().single() as com.jimbozhang.folioprism.domain.model.ExternalEvent
     assertEquals(ExternalDirection.IN, event.direction)
-    assertEquals(ExternalClassification.CAPITAL, event.classification)
   }
 
   @Test

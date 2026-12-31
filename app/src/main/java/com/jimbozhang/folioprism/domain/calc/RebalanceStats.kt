@@ -44,6 +44,10 @@ data class RebalanceRecord(
     /** CNY value of the bought leg; null when that leg cannot be priced. */
     val inCny: BigDecimal?,
     val feeLossCny: BigDecimal,
+    /**
+     * The transfer event this record opens in the detail dialog; a merged relay uses the sell leg.
+     */
+    val eventId: String,
 )
 
 /** One month of rebalancing activity, split by trade direction. */
@@ -344,6 +348,7 @@ object RebalanceStatsCalculator {
                 .multiply(sellFraction)
                 .add(buy.feeLossCny.multiply(buyFraction))
                 .toCnyAmount(),
+        eventId = sell.event.id,
     )
   }
 
@@ -366,6 +371,7 @@ object RebalanceStatsCalculator {
         outCny = scaledCny(sell.outNative, fraction, sell.outFx),
         inCny = scaledCny(sell.inNative, fraction, sell.inFx),
         feeLossCny = sell.feeLossCny.multiply(fraction).toCnyAmount(),
+        eventId = sell.event.id,
     )
   }
 
@@ -388,6 +394,7 @@ object RebalanceStatsCalculator {
         outCny = scaledCny(buy.outNative, fraction, buy.outFx),
         inCny = scaledCny(buy.inNative, fraction, buy.inFx),
         feeLossCny = buy.feeLossCny.multiply(fraction).toCnyAmount(),
+        eventId = buy.event.id,
     )
   }
 
@@ -405,6 +412,7 @@ object RebalanceStatsCalculator {
           outCny = scaledCny(trade.outNative, BigDecimal.ONE, trade.outFx),
           inCny = scaledCny(trade.inNative, BigDecimal.ONE, trade.inFx),
           feeLossCny = trade.feeLossCny,
+          eventId = trade.event.id,
       )
 
   /** Native value × fraction × FX, rounded; null when the leg or its FX is missing. */

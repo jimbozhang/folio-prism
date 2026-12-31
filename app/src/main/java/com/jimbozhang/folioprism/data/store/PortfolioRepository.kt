@@ -30,8 +30,19 @@ class PortfolioRepository(
             } else {
               DefaultData.empty().also { PortfolioJson.saveAtomic(dataFile, it) }
             }
-        _data.value = loaded
-        loaded
+        val sortedEvents = loaded.events.sortedWith(eventComparator())
+        if (sortedEvents == loaded.events) {
+          _data.value = loaded
+          loaded
+        } else {
+          // The file can be maintained outside the app (scripts, raw copies),
+          // which may leave events out of chronological order. Normalize once
+          // on load so the stored file, the web download (raw file bytes) and
+          // memory all agree on the order. save() bumps meta.updatedAt as a
+          // side effect; that only happens while the file is actually out of
+          // order.
+          save(loaded)
+        }
       }
 
   suspend fun save(data: PortfolioData): PortfolioData =

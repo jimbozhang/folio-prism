@@ -200,6 +200,72 @@ class QuoteServiceTest {
   }
 
   @Test
+  fun fundBatchFailureFallsBackToPerCodeRequests() = runBlocking {
+    val fund2 = quotedInstrument("fund2", CategoryIds.GROWTH, code = "022459")
+    val data =
+        portfolio(
+            instruments =
+                listOf(
+                    cashInstrument(CASH_CNY, "CNY"),
+                    quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163"),
+                    fund2,
+                )
+        )
+    val positions =
+        mapOf(PositionKey(INST_A, FUND) to bd("10"), PositionKey(INST_A, "fund2") to bd("5"))
+    val fund2Json =
+        """{"Success":true,"Datas":[{"FCODE":"022459","SHORTNAME":"Fund2","NAV":"0.9","NEWPRICE":null,"PDATE":"2026-11-11"}]}"""
+    val fetcher = FakeFetcher { url ->
+      when {
+        !url.contains("fundmobapi.eastmoney.com") -> error("unexpected url $url")
+        url.substringAfter("Fcodes=").contains(",") -> error("HTTP 500 for $url")
+        url.contains("Fcodes=008163") -> fundJson
+        url.contains("Fcodes=022459") -> fund2Json
+        else -> error("unexpected fund url $url")
+      }
+    }
+    val snapshot = QuoteService(fetcher, now = { "now" }).fetch(data, positions)
+
+    assertTrue(snapshot.failures.isEmpty())
+    assertDecimal("1.0791", snapshot.quotes[FUND]?.price)
+    assertDecimal("0.9", snapshot.quotes["fund2"]?.price)
+    assertTrue(
+        snapshot.logs.any { it.contains("fund batch failed") && it.contains("recovered 2") }
+    )
+  }
+
+  @Test
+  fun fundBatchFailureKeepsRecoveredQuotesAndFailsTheRest() = runBlocking {
+    val fund2 = quotedInstrument("fund2", CategoryIds.GROWTH, code = "022459")
+    val data =
+        portfolio(
+            instruments =
+                listOf(
+                    cashInstrument(CASH_CNY, "CNY"),
+                    quotedInstrument(FUND, CategoryIds.GROWTH, code = "008163"),
+                    fund2,
+                )
+        )
+    val positions =
+        mapOf(PositionKey(INST_A, FUND) to bd("10"), PositionKey(INST_A, "fund2") to bd("5"))
+    val fetcher = FakeFetcher { url ->
+      when {
+        !url.contains("fundmobapi.eastmoney.com") -> error("unexpected url $url")
+        url.substringAfter("Fcodes=").contains(",") -> error("HTTP 500 for $url")
+        url.contains("Fcodes=008163") -> fundJson
+        else -> error("HTTP 500 for $url")
+      }
+    }
+    val snapshot = QuoteService(fetcher, now = { "now" }).fetch(data, positions)
+
+    assertDecimal("1.0791", snapshot.quotes[FUND]?.price)
+    assertTrue(snapshot.failures.any { it.instrumentId == "fund2" && it.kind == QuoteFailureKind.PRICE })
+    assertTrue(
+        snapshot.logs.any { it.contains("per-code retry recovered 1, failed: 022459") }
+    )
+  }
+
+  @Test
   fun fxFailureIsReported() = runBlocking {
     val data = portfolio(instruments = listOf(cashInstrument(CASH_USD, "USD")))
     val positions = mapOf(PositionKey(INST_A, CASH_USD) to bd("100"))
